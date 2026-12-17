@@ -86,6 +86,10 @@ SESSION_MAX_AGE = env_f("SESSION_MAX_AGE_MINUTES", 60) * 60            # ... or 
 SESSION_RETRY_AFTER = env_f("SESSION_RETRY_AFTER_SECONDS", 120)        # an IP whose session could not be opened is not asked again for this long
 SESSION_STRICT = env("SESSION_STRICT", "on").lower() in ("on", "1", "yes", "true")   # with SESSION_MODE=on: a request is ONLY sent through an IP that holds a session (IPs without one are skipped); 100% of requests carry a session
 SESSION_PREMINT_CONC = int(env_f("SESSION_PREMINT_CONCURRENCY", 10))   # at start every IP opens its session in the background, this many at a time
+SESSION_POOL_SIZE = int(env_f("SESSION_POOL_SIZE", 0))                  # >0: ONLY this many sessions are used at once, each on its own proxy IP; all requests are spread over them (0 = use every IP in proxies.txt)
+SESSION_POOL_MAX_REQUESTS = int(env_f("SESSION_MAX_REQUESTS", 5000))      # pool mode: a session is only retired for age/volume after this many requests (default far higher than the non-pool 100)
+SESSION_POOL_IP_GAP = env_f("SESSION_POOL_IP_GAP_SECONDS", 0.3)        # pool mode: minimum time between two requests on the same session/IP (replaces IP_GAP_SECONDS)
+SESSION_REMINT_AFTER = int(env_f("SESSION_REMINT_AFTER", 3))           # pool mode: a session is replaced (new session on a new IP) after this many refusals in a row
 SESSION_URL = env("SESSION_URL", BASE + "/")                           # the page visited to open a session
 SIMPLE = env("SIMPLE_MODE", "on").lower() in ("on", "1", "yes", "true")   # on: no priorities - products are taken 10 at a time, oldest-checked first, and every batch prints its time / ok / blocked
 SIMPLE_BATCH = max(1, int(env_f("SIMPLE_BATCH", 10)))
@@ -776,7 +780,7 @@ class ProxyEntry:
             kw["transport"] = transport
         else:
             kw["proxy"] = url
-            kw["limits"] = httpx.Limits(max_connections=6, max_keepalive_connections=3)
+            kw["limits"] = httpx.Limits(max_connections=12, max_keepalive_connections=6)
         self.client = httpx.AsyncClient(**kw)          # its own cookie jar: cookies always come back from the IP that received them
         self.next_free = 0.0
         self.cool_until = 0.0
@@ -810,21 +814,23 @@ class ProxyPool:
                 urls.append(u)
         return cls(urls, headers) if urls else None
 
-    async def acquire(self) -> ProxyEntry:
+    async def acquire(self, only: Optional[List[ProxyEntry]] = None, gap: Optional[float] = None) -> ProxyEntry:
         async with self.lock:
             now = time.time()
-            n = len(self.entries)
+            ents = only if only else self.entries
+            g = IP_GAP if gap is None else gap
+            n = len(ents)
             self._start = (self._start + 1) % n
             best, best_t = None, 0.0
             for i in range(n):
-                e = self.entries[(self._start + i) % n]
+                e = ents[(self._start + i) % n]
                 avail = max(e.next_free, e.cool_until, now)
                 if best is None or avail < best_t:
                     best, best_t = e, avail
             if best_t - now > 5 and time.time() - self._warned > 60:
                 self._warned = time.time()
                 log(f"[proxies] all {n} proxy IPs are busy or resting - next request waits {best_t - now:.0f}s (add more IPs or raise IP_GAP_SECONDS only if you have few)")
-            best.next_free = best_t + IP_GAP + random.random() * IP_GAP * 0.3
+            best.next_free = best_t + g + random.random() * g * 0.3
             wait = best_t - now
         if wait > 0:
             await asyncio.sleep(wait)
@@ -834,7 +840,8 @@ class ProxyPool:
         if refused:
             e.refused += 1
             e.fails += 1
-            e.sess_ok = False                # a refused session is dropped; the next request on this IP opens a new one
+            if SESSION_POOL_SIZE <= 0 or e.fails >= SESSION_REMINT_AFTER:
+                e.sess_ok = False            # a refused session is dropped; (pool mode: only after SESSION_REMINT_AFTER refusals in a row)
             if e.fails >= IP_FAIL_LIMIT:
                 e.fails = 0
                 e.cool_until = time.time() + IP_COOLDOWN
@@ -868,6 +875,8 @@ class Engine:
             kw["transport"] = transport
         self.http = httpx.AsyncClient(**kw)
         self.pool = ProxyPool.from_file(PROXY_FILE, headers) if transport is None else None
+        self._active: List[ProxyEntry] = []             # SESSION_POOL_SIZE mode: the sessions in use right now
+        self._pool_lock = asyncio.Lock()
         if not COOKIE_JAR:
             async def _drop_cookies(resp):  # noqa: ANN001
                 self.http.cookies.clear()
@@ -946,8 +955,11 @@ class Engine:
         await self.gate()
         if self.pool is None:
             return await self.http.get(url, headers=headers, timeout=timeout), None
-        e = await self.pool.acquire()
-        if SESSION_MODE:
+        if SESSION_MODE and SESSION_POOL_SIZE > 0:
+            e = await self._pool_pick()
+        else:
+            e = await self.pool.acquire()
+        if SESSION_MODE and SESSION_POOL_SIZE <= 0:
             await self._ensure_session(e)
             if SESSION_STRICT and not e.sess_ok:
                 for _ in range(40):          # this IP has no session: take the next free IP (opening its session if it has none yet)
@@ -967,12 +979,66 @@ class Engine:
             e.client.cookies.clear()
         return r, e
 
+    def _pool_valid(self, e: "ProxyEntry", now: float) -> bool:
+        return e.sess_ok and e.cool_until <= now and e.sess_n < SESSION_POOL_MAX_REQUESTS and now - e.sess_born < SESSION_MAX_AGE
+
+    async def _pool_refill(self) -> None:
+        """Keep exactly SESSION_POOL_SIZE live sessions, every one on a DIFFERENT proxy IP. A session that stopped working (refused
+        SESSION_REMINT_AFTER times in a row, or too old) is dropped and replaced by a new session on a fresh IP."""
+        now = time.time()
+        keep = [e for e in self._active if self._pool_valid(e, now)]
+        dropped = [e for e in self._active if e not in keep]
+        for e in dropped:
+            e.sess_ok = False
+            e.client.cookies.clear()
+        self._active = keep
+        opened = 0
+        for _ in range(6):
+            need = SESSION_POOL_SIZE - len(self._active)
+            if need <= 0:
+                break
+            now = time.time()
+            cands = [e for e in self.pool.entries if e not in self._active and e.cool_until <= now and now >= e.sess_retry_at]
+            if not cands:
+                break
+            pick = random.sample(cands, min(len(cands), need))
+            await asyncio.gather(*(self._ensure_session(e) for e in pick))
+            for e in pick:
+                if e.sess_ok:
+                    self._active.append(e)
+                    opened += 1
+        if dropped:
+            STATE["sess_replaced"] = STATE.get("sess_replaced", 0) + len(dropped)
+            if STATE["sess_replaced"] <= 20 or STATE["sess_replaced"] % 25 == 0:
+                log(f"[session] replaced {len(dropped)} failed/old session(s) ({', '.join(e.label.split(':')[0] for e in dropped)}) with {opened} new one(s) on other IPs | {len(self._active)} of {SESSION_POOL_SIZE} live | replaced so far: {STATE['sess_replaced']}")
+
+    async def _pool_pick(self) -> "ProxyEntry":
+        now = time.time()
+        if len(self._active) < SESSION_POOL_SIZE or not all(self._pool_valid(e, now) for e in self._active):
+            async with self._pool_lock:
+                now = time.time()
+                if len(self._active) < SESSION_POOL_SIZE or not all(self._pool_valid(e, now) for e in self._active):
+                    await self._pool_refill()
+        if not self._active:
+            STATE["sess_none"] = STATE.get("sess_none", 0) + 1
+            raise RuntimeError("no proxy IP could open a session (SESSION_POOL_SIZE mode) - Amazon is not giving sessions to these IPs")
+        e = await self.pool.acquire(only=list(self._active), gap=SESSION_POOL_IP_GAP)
+        e.sess_n += 1
+        STATE["sess_reused"] = STATE.get("sess_reused", 0) + 1
+        return e
+
     def sessions_live(self) -> int:
-        return sum(1 for e in self.pool.entries if e.sess_ok) if self.pool else 0
+        return (sum(1 for e in self._active if e.sess_ok) if SESSION_POOL_SIZE > 0 else sum(1 for e in self.pool.entries if e.sess_ok)) if self.pool else 0
 
     async def premint_sessions(self) -> None:
         """At start: every proxy IP opens its session (a few at a time, in the background) so the workers find them ready."""
         if not (SESSION_MODE and self.pool):
+            return
+        if SESSION_POOL_SIZE > 0:
+            t0 = time.time()
+            async with self._pool_lock:
+                await self._pool_refill()
+            log(f"[session] pool ready in {time.time() - t0:.0f}s: {len(self._active)} of {SESSION_POOL_SIZE} sessions open, each on its own IP ({', '.join(e.label.split(':')[0] for e in self._active)}) | failed to open: {STATE.get('sess_failed', 0)}")
             return
         ents = self.pool.entries
         sem = asyncio.Semaphore(SESSION_PREMINT_CONC)
@@ -1053,8 +1119,8 @@ class Engine:
             if entry is not None:
                 self.pool.report(entry, bool(why) and why != "empty 200 response")
                 if why:
-                    entry.client.cookies.clear()               # a refused session is not reused
-                    entry.sess_ok = False
+                    if not SESSION_MODE:
+                        entry.client.cookies.clear()           # a refused session is not reused (session modes drop it via report() and clear it only when it is replaced, so requests already on their way never go out cookie-less)
             if why == "empty 200 response" and not retry_empty:
                 return r            # EMI / offers popups can legitimately be (almost) empty - not worth 5 retries
             if attempt == 1:
@@ -1366,7 +1432,7 @@ class Engine:
         if SESSION_MODE and self.pool is None:
             log("[session] SESSION_MODE=on needs a proxy list (proxies.txt) - it is ignored without one")
         elif SESSION_MODE:
-            log(f"[session] per-IP sessions ON: each of the {len(self.pool.entries)} IPs opens one session, re-used for {SESSION_MAX_REQUESTS} requests / {SESSION_MAX_AGE / 60:g} min")
+            log((f"[session] POOL mode: {SESSION_POOL_SIZE} sessions at a time, each on a different IP, {SESSION_POOL_IP_GAP:g}s per IP; a session is replaced after {SESSION_REMINT_AFTER} refusals in a row" if SESSION_POOL_SIZE > 0 else f"[session] per-IP sessions ON: each of the {len(self.pool.entries)} IPs opens one session") + f" | re-used for {SESSION_MAX_REQUESTS} requests / {SESSION_MAX_AGE / 60:g} min")
         log(f"tracker started | max {MAX_RPS:g} req/s | concurrency={CONCURRENCY} pass-sleep={PASS_SLEEP:.0f}s proxy={'yes' if PROXY else 'no'} "
             f"alerts={'on' if ALERTS_ON and BOT_TOKEN and CHAT_ID else 'OFF (set token + chat id)'}")
         ci = self.store.cycle_info()
@@ -1410,7 +1476,7 @@ class Engine:
                 log(f"[batch {STATE['batch_no']}] {len(rows)} products | {ms:,.0f} ms | OK {s_['checked']} | BLOCKED {s_['blocked']} | other {max(0, other)} (removed/errors)"
                     f" | refused-on-first-try {STATE.get('first_refused', 0) - f0}, retries {STATE.get('retried', 0) - r0} | alerts {s_['alerts']}"
                     f" | total refusal rate {STATE.get('first_refused', 0) / ft * 100 if ft else 0:.0f}%"
-                    + (f" | sessions: {self.sessions_live()} of {len(self.pool.entries)} IPs live, {STATE.get('sess_minted', 0)} opened, {STATE.get('sess_failed', 0)} failed, {STATE.get('sess_reused', 0)} re-used" if SESSION_MODE and self.pool else ""))
+                    + (f" | sessions: {self.sessions_live()} of {SESSION_POOL_SIZE if SESSION_POOL_SIZE > 0 else len(self.pool.entries)} live, {STATE.get('sess_replaced', 0)} replaced, {STATE.get('sess_minted', 0)} opened, {STATE.get('sess_failed', 0)} failed, {STATE.get('sess_reused', 0)} re-used" if SESSION_MODE and self.pool else ""))
                 if STATE["batch_no"] % 20 == 0:
                     ci = self.store.cycle_info()
                     log(f"[cycle] {STATE['checks']} checks so far | {len(self.store.all())} products in total")
