@@ -1,0 +1,132 @@
+# Amazon Drop Tracker
+
+Watches products on **amazon.in** and sends you a **Telegram message** when something good happens:
+
+- the price drops
+- a bank-card offer gets better
+- a **No Cost EMI** plan appears or improves
+- the price falls to your own **target price**
+
+It also has a small private web dashboard to add products, set target prices and switch alerts on or off.
+
+---
+
+## How it works (in simple words)
+
+1. You add products (by ASIN or Amazon link), or let it find them by itself with `discover`.
+2. The tracker keeps checking them in small batches and saves every price in a local database file (`amazon.db`).
+3. When something changes enough (you control how much in `.env`), it sends a message to your Telegram chat.
+4. To avoid being blocked by Amazon it is polite: it limits requests per second, can use a list of proxies, and retries when Amazon refuses a request.
+
+---
+
+## What you need
+
+- Python 3.10 or newer
+- A Telegram bot token and your chat id (create a bot with `@BotFather` on Telegram)
+- Optional: a proxy list (`proxies.txt`) if you check many products
+
+---
+
+## Setup
+
+```bash
+# 1. get the code
+git clone https://github.com/amitverma7403-sketch/amzn_drop.git
+cd amzn_drop
+
+# 2. install the libraries
+pip install -r requirements.txt
+
+# 3. create your settings file
+cp .env.example .env        # on Windows: copy .env.example .env
+```
+
+Open `.env` in any text editor and fill in at least:
+
+```
+TELEGRAM_BOT_TOKEN=your bot token
+TELEGRAM_CHAT_ID=your chat id
+```
+
+> **Your `.env` is private.** It is listed in `.gitignore`, so Git will never upload it. Do not paste its contents anywhere public.
+
+---
+
+## Run it
+
+```bash
+python tracker.py run
+```
+
+This starts the tracker and the dashboard together. The dashboard opens at **http://127.0.0.1:8788** on the same computer. On a server, reach it through an SSH tunnel (it is not public on purpose).
+
+---
+
+## Handy commands
+
+| What you want | Command |
+|---|---|
+| Add products | `python tracker.py add B0XXXXXXXX https://www.amazon.in/dp/B0YYYYYYYY` |
+| Add many from a file | `python tracker.py import products.txt` |
+| Set a target price (alert only near it) | `python tracker.py target B0XXXXXXXX 15000` |
+| Make a product checked more often | `python tracker.py priority B0XXXXXXXX P0` |
+| See what is being tracked | `python tracker.py list` |
+| Test one product once | `python tracker.py test B0XXXXXXXX` |
+| Find new products in a category | `python tracker.py discover --category mobiles` |
+| Find the request speed Amazon accepts | `python tracker.py ratetest B0XXXXXXXX` |
+| Check your proxies | `python tracker.py proxycheck B0XXXXXXXX` |
+| Try the fast group-pricing call | `python tracker.py screentest B0AAAAAAAA B0BBBBBBBB` |
+
+Run `python tracker.py --help` to see everything.
+
+---
+
+## Using proxies (optional)
+
+Put one proxy per line in a file called `proxies.txt` next to `tracker.py`:
+
+```
+ip:port:username:password
+```
+
+(A full URL like `http://user:pass@host:port` also works.) This file is private too and is never uploaded.
+
+**Reference prices (optional):** if you keep a rate list in Excel, set `REF_XLSX` in `.env` to that file. The tracker then alerts only when the price is at or below your reference price. The Excel file is not part of this repository.
+
+---
+
+## Main settings in `.env`
+
+| Setting | Meaning |
+|---|---|
+| `MAX_REQUESTS_PER_SECOND` | Hard speed limit for all Amazon requests. Lower is safer. |
+| `CONCURRENCY` | How many requests run at the same time. About 20 works well. |
+| `SIMPLE_BATCH` | Products checked per round in simple mode. |
+| `MIN_DROP_INR` / `MIN_DROP_PCT` | Smallest price drop that is worth an alert. |
+| `TARGET_ONLY_MODE` | `true` = only products that have a target price can alert. |
+| `ALERT_COOLDOWN_MINUTES` | The same alert is not repeated for this long. |
+| `DASH_HOST` / `DASH_PORT` | Where the dashboard listens. |
+
+Every setting is explained in `.env.example`.
+
+---
+
+## Files
+
+| File | What it does |
+|---|---|
+| `tracker.py` | The engine and all commands |
+| `dashboard.py` | The private web dashboard |
+| `categories.py` | Product categories and search phrases |
+| `refprice.py` | Reads your optional reference price Excel file |
+| `common.py` | Settings and log helpers |
+| `loadtest.py` | Optional speed test (reads only, changes nothing) |
+| `.env.example` | Template for your private `.env` |
+
+---
+
+## Please note
+
+- This reads public product pages for personal price tracking. Keep the request speed low and follow Amazon's terms.
+- Never share your `.env`, your Amazon cookie, or `proxies.txt`.

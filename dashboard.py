@@ -1,0 +1,394 @@
+"""
+dashboard.py - the private web dashboard (HTML page + JSON API) served next to the tracker.
+It reads live state from tracker.py (same process); nothing here talks to Amazon.
+"""
+import json
+import httpx
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, List, Optional
+
+import tracker as _T
+from tracker import *          # noqa: F401,F403  (config values, STATE, Store, helpers)
+from tracker import _redact    # noqa: F401
+
+PAGE = r'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amazon Radar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('ar_theme')||'dark'}catch(e){}</script>
+<style>
+:root{--bg:oklch(16.5% .01 240);--bg2:oklch(20% .011 240);--card:oklch(20.5% .011 240);--line:oklch(30% .013 238);--text:oklch(96% .006 235);--mut:oklch(72% .015 238);--acc:oklch(78% .13 232);--accfg:oklch(18% .03 240);--field:oklch(16.5% .01 240);
+ --ok:#4cc38a;--warn:#e5a93b;--bad:#ef6a5b;--blue:#6aa7e8;--r:8px;--r-sm:6px;--hover:oklch(24% .012 240);
+ --sans:"Host Grotesk",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=light]{--bg:oklch(98.8% .004 230);--bg2:oklch(96.5% .01 230);--card:#fff;--line:oklch(90% .014 232);--text:oklch(20% .025 245);--mut:oklch(46% .025 242);--acc:oklch(56% .14 237);--accfg:#fff;--field:#fff;
+ --ok:#1f7a4d;--warn:#9a6a00;--bad:#b3392c;--blue:#2c62a8;--r:10px;--r-sm:8px;--hover:oklch(95% .012 230)}
+*{box-sizing:border-box}html,body{margin:0;overflow-x:clip}
+body{background:var(--bg);color:var(--text);font:14px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer}a{color:inherit;text-decoration:none}
+.mono{font-family:var(--mono)}.mut{color:var(--mut)}.sm{font-size:12px}.xs{font-size:11px}.b{font-weight:600}
+.app{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;height:100vh;border-right:1px solid var(--line);background:var(--bg);display:flex;flex-direction:column;padding:18px 12px;gap:4px}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 8px 18px;font-weight:700;font-size:16px;letter-spacing:-.01em}
+.brand i{width:26px;height:26px;border-radius:7px;background:var(--acc);display:grid;place-items:center;color:var(--accfg)}
+.nav{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:var(--r-sm);color:var(--mut);font-weight:500;border:0;background:none;width:100%;text-align:left}
+.nav:hover{background:var(--hover);color:var(--text)}.nav.on{background:var(--hover);color:var(--text);box-shadow:inset 2px 0 0 var(--acc)}
+.nav .n{margin-left:auto;font-size:11px;color:var(--mut);font-family:var(--mono)}
+.side .sp{flex:1}.sidebox{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;font-size:12px;color:var(--mut);display:grid;gap:6px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px}.dot.off{background:var(--bad)}
+.main{padding:22px 28px 60px;max-width:1280px;width:100%}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:18px;flex-wrap:wrap}.top h1{font-size:20px;margin:0;letter-spacing:-.01em;font-weight:650}.top .sp{flex:1}
+.btn{border:1px solid var(--line);background:var(--card);padding:7px 12px;border-radius:var(--r-sm);font-weight:500;display:inline-flex;align-items:center;gap:7px;line-height:1.2;white-space:nowrap}
+.btn:hover{background:var(--hover)}.btn.pri{background:var(--acc);border-color:var(--acc);color:var(--accfg);font-weight:600}.btn.pri:hover{filter:brightness(1.07)}
+.btn.bad{color:var(--bad)}.btn.sm{padding:5px 9px;font-size:12px}.btn[disabled]{opacity:.5;pointer-events:none}.btn.ic{padding:7px}
+.btn.on{border-color:var(--acc);color:var(--acc)}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+.stat{border:1px solid var(--line);background:var(--card);border-radius:var(--r);padding:14px 16px}.stat .l{color:var(--mut);font-size:12px}.stat .v{font-size:24px;font-weight:650;letter-spacing:-.02em;margin-top:4px}.stat .s{color:var(--mut);font-size:12px;margin-top:2px}
+.card{border:1px solid var(--line);background:var(--card);border-radius:var(--r)}.pad{padding:16px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.field{background:var(--field);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 11px;min-width:0}select.field{height:34px;padding-top:0;padding-bottom:0}.seg{height:34px;align-items:center}.seg button{height:28px;padding-top:0;padding-bottom:0}
+.field:focus{outline:2px solid color-mix(in oklab,var(--acc) 45%,transparent);border-color:var(--acc)}
+.field::placeholder{color:var(--mut);opacity:.8}.grow{flex:1;min-width:200px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--r-sm);padding:2px;background:var(--bg2);flex-wrap:wrap;gap:2px}
+.seg button{border:0;background:none;padding:5px 11px;border-radius:5px;color:var(--mut);font-weight:500;font-size:13px}.seg button:hover{color:var(--text)}.seg button.on{background:var(--card);color:var(--text);box-shadow:0 0 0 1px var(--line)}
+.tag{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.tag.ok{color:var(--ok);border-color:color-mix(in oklab,var(--ok) 40%,transparent)}.tag.bad{color:var(--bad);border-color:color-mix(in oklab,var(--bad) 40%,transparent)}
+.tag.acc{color:var(--acc);border-color:color-mix(in oklab,var(--acc) 45%,transparent)}.tag.warn{color:var(--warn);border-color:color-mix(in oklab,var(--warn) 40%,transparent)}
+.deals{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+.deal{padding:16px;display:flex;flex-direction:column;gap:12px}.deal>*{flex:none}.deal>.foot{margin-top:auto}.deal:hover{border-color:color-mix(in oklab,var(--acc) 50%,var(--line))}
+.deal h3{margin:0;font-size:14px;font-weight:600;line-height:1.35;height:2.7em;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.deal .tags{display:flex;gap:6px;flex-wrap:nowrap;overflow:hidden;min-width:0;height:22px;align-items:center}.deal .tags .tag{white-space:nowrap;flex:none}
+.deal .head{height:22px}
+.deal .notes{display:grid;gap:8px;align-content:start;min-height:130px}
+.deal .note{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere}
+.deal .note.t3{-webkit-line-clamp:3;line-clamp:3}
+.kv{display:grid;gap:6px;border:1px solid var(--line);border-radius:var(--r-sm);padding:10px 12px;background:var(--bg2)}.kv div{display:flex;justify-content:space-between;gap:10px}
+.final{color:var(--ok);font-weight:700;font-size:16px}.note{font-size:12px;color:var(--mut);border-left:2px solid var(--line);padding:1px 0 1px 10px}.note b{color:var(--text);font-weight:600}
+.row{display:flex;align-items:center;gap:8px}.row.sb{justify-content:space-between}.wrap{flex-wrap:wrap}
+table{width:100%;border-collapse:collapse}th{font-size:12px;font-weight:500;color:var(--mut);text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle}tbody tr:last-child td{border-bottom:0}tbody tr:hover{background:var(--hover)}
+.tw{overflow-x:auto}.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:420px;font-weight:500}
+.thumb{width:40px;height:40px;border-radius:6px;background:#fff;object-fit:contain;flex:none;border:1px solid var(--line)}.thumb.ph{background:var(--bg2)}
+.sw{width:38px;height:22px;border-radius:99px;border:1px solid var(--line);background:var(--bg2);position:relative;padding:0;transition:background .12s;flex:none}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--mut);transition:transform .12s,background .12s}
+.sw.on{background:var(--acc);border-color:var(--acc)}.sw.on::after{transform:translateX(16px);background:var(--accfg)}
+.grp td{padding:18px 14px 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--acc);font-weight:700;border-bottom:1px solid var(--line)}
+.grp:hover{background:none!important}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--card);border:1px solid var(--line);padding:10px 14px;border-radius:var(--r-sm);box-shadow:0 8px 30px rgba(0,0,0,.25);opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none;z-index:50;max-width:340px}
+.toast.show{opacity:1;transform:none}.toast.err{border-color:var(--bad);color:var(--bad)}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:grid;place-items:center;z-index:40;padding:20px}.modal>div{width:min(760px,100%)}
+.empty{text-align:center;padding:60px 20px;color:var(--mut)}
+.sk{height:14px;border-radius:5px;background:linear-gradient(90deg,var(--bg2),var(--hover),var(--bg2));background-size:200% 100%;animation:sk 1.1s infinite}
+@keyframes sk{to{background-position:-200% 0}}@keyframes sp{to{transform:rotate(360deg)}}.spin svg{animation:sp .9s linear infinite}
+.pg{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-top:1px solid var(--line);color:var(--mut);font-size:12px}
+.hide{display:none!important}.kvl>div{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);gap:12px}.kvl>div:last-child{border-bottom:0}
+h2{font-size:15px;margin:0 0 6px;font-weight:650}.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:900px){.app{grid-template-columns:1fr}.side{position:static;height:auto;flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line);padding:10px}.brand{padding:0 8px}.side .sp,.sidebox{display:none}
+ .nav{width:auto}.stats{grid-template-columns:repeat(2,1fr)}.main{padding:16px 14px 50px}.g2{grid-template-columns:1fr}}
+</style></head>
+<body>
+<div class="app">
+ <aside class="side">
+  <div class="brand"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 12 18 7"/><circle cx="12" cy="12" r="1.5"/></svg></i>Amazon Radar</div>
+  <div id="nav"></div><div class="sp"></div>
+  <div class="sidebox" id="sidebox"></div>
+  <button class="nav" id="themeBtn" onclick="toggleTheme()"></button>
+ </aside>
+ <main class="main">
+  <div class="top"><h1 id="title"></h1><span class="sp"></span>
+   <button class="btn" id="bSound" onclick="toggleSound()"></button><button class="btn" id="bNotif" onclick="enableNotif()"></button>
+   <button class="btn" id="bSched" onclick="toggleSched()"></button><button class="btn ic" id="rf" onclick="refreshAll()" title="Refresh"></button></div>
+  <div class="stats" id="stats"></div>
+  <div id="v-deals"></div><div id="v-watch" class="hide"></div><div id="v-cats" class="hide"></div><div id="v-health" class="hide"></div>
+ </main>
+</div>
+<div class="toast" id="toast"></div><div id="modal"></div>
+<script>
+const $=id=>document.getElementById(id),inr=n=>(n||n===0)?'₹'+Math.round(n).toLocaleString('en-IN'):'—';
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const IC={deals:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',watch:'<path d="M3 6h18M3 12h18M3 18h12"/>',cats:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+ health:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+ refresh:'<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',play:'<path d="M7 4v16l13-8z"/>',pause:'<path d="M8 4v16M16 4v16"/>',bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/>',vol:'<path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6"/>',mute:'<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>',
+ ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24">${IC[n]||''}</svg>`;
+const CAT={};let S={tab:'deals',health:null,deals:[],cats:null,dcat:'ALL',bank:'ALL',sort:'NEWEST',w:{page:1,cat:'ALL',q:'',data:null,loading:false},sound:localStorage.getItem('ar_sound')!=='false',seen:new Set(),sig:{}};
+const post=(u,b,m='POST')=>fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json());
+let tt;function toast(m,err){const t=$('toast');t.textContent=m;t.className='toast show'+(err?' err':'');clearTimeout(tt);tt=setTimeout(()=>t.className='toast',2400)}
+function setHTML(id,html){const e=$(id);if(e&&S.sig[id]!==html){e.innerHTML=html;S.sig[id]=html}}   /* only touches the DOM when something changed */
+/* ---------- theme / header / nav ---------- */
+function toggleTheme(){const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;localStorage.setItem('ar_theme',t);chrome()}
+function chrome(){const dark=document.documentElement.dataset.theme==='dark',h=S.health||{m:{}},run=S.health&&!S.health.paused;
+ $('themeBtn').innerHTML=ic(dark?'sun':'moon')+(dark?'Light theme':'Dark theme');
+ $('bSound').innerHTML=ic(S.sound?'vol':'mute')+(S.sound?'Sound on':'Muted');$('bSound').className='btn'+(S.sound?' on':'');
+ const nOn=typeof Notification!=='undefined'&&Notification.permission==='granted';$('bNotif').innerHTML=ic('bell')+(nOn?'Browser alerts on':'Enable browser alerts');$('bNotif').className='btn'+(nOn?' on':'');
+ $('bSched').innerHTML=ic(run?'pause':'play')+(run?'Scheduler live':'Scheduler paused');$('bSched').className='btn'+(run?' on':'');
+ $('rf').innerHTML=ic('refresh');
+ const T=[['deals','Live deals',S.deals.length],['watch','Watchlist',(h.m&&h.m.products)||''],['cats','Categories & alerts',''],['health','Engine & health','']];
+ setHTML('nav',T.map(([k,l,n])=>`<button class="nav ${S.tab===k?'on':''}" onclick="setTab('${k}')">${ic(k==='cats'?'cats':k)}${l}<span class="n">${n}</span></button>`).join(''));
+ setHTML('sidebox',`<div><span class="dot ${run?'':'off'}"></span>${run?'Engine running':'Engine paused'}</div><div>Telegram: ${(h.cfg&&h.cfg.telegram)?'configured':'<b style="color:var(--bad)">not set</b>'}</div><div>Proxy: ${(h.cfg&&h.cfg.proxy)?'on':'off'}</div>`);
+ $('title').textContent={deals:'Live flash deals',watch:'Watchlist',cats:'Categories, bots & alerts',health:'Engine & health'}[S.tab]}
+function stats(){const h=S.health||{m:{}},m=h.m||{},by=h.by_cat||{};const top=Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>`${v} ${esc(CAT[k]||k)}`).join(' · ')||'—';
+ const c=(l,v,s,cls='')=>`<div class="stat"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
+ setHTML('stats',c('Products tracked',(m.products||0).toLocaleString('en-IN'),top)+c('Deals sent',m.deals||0,'Alerts dispatched to Telegram')+c('Scans',(m.checks||0).toLocaleString('en-IN'),(m.rps||0)+'/s · latency '+(m.latency||0)+' ms')+c('Blocked / errors',(m.blocked||0)+' / '+(m.errors||0),'Uptime '+Math.round((m.uptime||0)/60)+' min',m.blocked?'':'' ))}
+function setTab(k){S.tab=k;['deals','watch','cats','health'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
+ if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='health')renderHealth();if(k==='deals')renderDeals()}
+/* ---------- chime / notifications / scheduler ---------- */
+function chime(){try{const C=window.AudioContext||window.webkitAudioContext,c=new C();[[880,0,.16],[1174.66,.1,.32]].forEach(([f,a,b])=>{const o=c.createOscillator(),g=c.createGain();o.frequency.value=f;g.gain.setValueAtTime(.2,c.currentTime+a);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+b);o.connect(g);g.connect(c.destination);o.start(c.currentTime+a);o.stop(c.currentTime+b)})}catch(e){}}
+function toggleSound(){S.sound=!S.sound;localStorage.setItem('ar_sound',S.sound);if(S.sound)chime();chrome()}
+async function enableNotif(){if(typeof Notification==='undefined')return;await Notification.requestPermission();chrome()}
+async function toggleSched(){const run=S.health&&!S.health.paused;if(S.health)S.health.paused=run;chrome();await post('/api/'+(run?'pause':'resume'));loadHealth()}
+/* ---------- deals ---------- */
+const pill=(on,l,js)=>`<button class="${on?'on':''}" onclick="${js}">${l}</button>`;
+function bankMatch(d,b){const t=((d.bank||'')+' '+(d.emi||'')+' '+(d.reason||'')).toUpperCase();if(b==='ALL')return true;if(b==='NO_COST_EMI')return t.includes('NO COST EMI');if(b==='EMI_24M')return /\b24M|24 ?MONTH/.test(t);if(b==='EMI_18M')return /\b18M|18 ?MONTH/.test(t);if(b==='AMAZONPAY')return t.includes('AMAZON PAY');return t.includes(b)}
+function setF(k,v){S[k]=v;renderDeals()}
+function renderDeals(){
+ let L=S.deals.filter(d=>(S.dcat==='ALL'||d.category===S.dcat)&&bankMatch(d,S.bank));
+ if(S.sort==='DISCOUNT_PCT')L.sort((a,b)=>b.pct-a.pct);else if(S.sort==='SAVINGS_AMT')L.sort((a,b)=>b.saving-a.saving);else if(S.sort==='GLITCH_ONLY')L=L.filter(d=>d.pct>=35).sort((a,b)=>b.pct-a.pct);else L.sort((a,b)=>b.at-a.at);
+ const cats=['ALL',...new Set(S.deals.map(d=>d.category).filter(Boolean))];
+ const sel=(k,opts)=>`<select class="field" onchange="setF('${k}',this.value)">${opts.map(([v,l])=>`<option value="${v}" ${v===S[k]?'selected':''}>${l}</option>`).join('')}</select>`;
+ let h=`<div class="bar"><div class="seg">${cats.map(c=>pill(S.dcat===c,c==='ALL'?'All ('+S.deals.length+')':esc(CAT[c]||c),`setF('dcat','${c}')`)).join('')}</div><span class="grow"></span>
+  <span class="mut sm">Bank</span>${sel('bank',[['ALL','All banks'],['AMAZONPAY','Amazon Pay ICICI'],['SBI','SBI cards'],['HDFC','HDFC Bank'],['ICICI','ICICI Bank'],['AXIS','Axis Bank'],['NO_COST_EMI','All No Cost EMI'],['EMI_24M','24M No Cost EMI'],['EMI_18M','18M No Cost EMI']])}
+  <span class="mut sm">Sort</span>${sel('sort',[['NEWEST','Newest detected'],['DISCOUNT_PCT','Highest % discount'],['SAVINGS_AMT','Highest ₹ savings'],['GLITCH_ONLY','Glitches & crashes only']])}</div>`;
+ if(!L.length)h+=`<div class="card empty"><b style="color:var(--text)">No matching deals</b><div class="sm" style="margin-top:4px">Deals appear here the moment an alert is sent to Telegram. Try other filters.</div></div>`;
+ else{h+='<div class="deals">';for(const d of L){const glitch=d.pct>=35,t=(d.bank+' '+d.emi+' '+d.reason).toUpperCase(),m24=/\b24M/.test(t),m18=/\b18M/.test(t),atl=/LOWEST|ALL.TIME/.test(t);
+  const tm=new Date(d.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  h+=`<div class="card deal"><div class="row sb head"><div class="tags"><span class="tag ${glitch?'bad':d.score>=90?'warn':'acc'}">${glitch?'Glitch price':'Score '+d.score}</span>${m24?'<span class="tag acc">24M No Cost EMI</span>':m18?'<span class="tag acc">18M No Cost EMI</span>':''}${atl?'<span class="tag ok">Lowest ever</span>':''}${d.category?`<span class="tag">${esc(CAT[d.category]||d.category)}</span>`:''}</div><span class="mono xs mut" style="flex:none">${tm}</span></div>
+  <h3 title="${esc(d.title)}">${esc(d.title)}</h3>
+  <div class="kv"><div><span class="mut">Selling price</span><span>${inr(d.price)}${d.previous&&d.previous>d.price?' <s class="mut xs">'+inr(d.previous)+'</s>':''}</span></div>
+   <div><span class="b" style="color:var(--ok)">Blocked on card (OTP)</span><span class="final">${inr(d.final)}</span></div>
+   <div><span class="mut">You save</span><span class="b">${inr(d.saving)} <span class="mut b">(${d.pct}%)</span></span></div></div>
+  <div class="notes">${d.bank?`<div class="note" title="${esc(d.bank)}"><b>Bank</b> · ${esc(d.bank)}</div>`:''}${d.emi?`<div class="note mono xs" title="${esc(d.emi)}">${esc(d.emi)}</div>`:''}<div class="note t3" title="${esc(d.reason)}"><b>Trigger</b> · ${esc(d.reason)}</div></div>
+  <div class="row sb foot"><span class="mono xs mut">${d.asin}</span><div class="row"><button class="btn sm" onclick="copyLink('${d.asin}')">${ic('copy')}Copy</button><a class="btn sm pri" target="_blank" rel="noreferrer" href="https://www.amazon.in/dp/${d.asin}">Open ${ic('ext')}</a></div></div></div>`}h+='</div>'}
+ setHTML('v-deals',h)}
+function copyLink(a){navigator.clipboard.writeText('https://www.amazon.in/dp/'+a);toast('Link copied')}
+/* ---------- watchlist (server-side paging: only 50 rows are ever fetched) ---------- */
+const PS=50;let wT=null,wReq=0;
+function loadWatch(keepFocus){const w=S.w;w.loading=true;renderWatch();const id=++wReq;
+ fetch(`/api/products?page=${w.page}&size=${PS}&cat=${encodeURIComponent(w.cat)}&q=${encodeURIComponent(w.q)}`).then(r=>r.json()).then(d=>{if(id!==wReq)return;w.data=d;w.loading=false;renderWatch()}).catch(()=>{w.loading=false;renderWatch()})}
+function wSet(k,v){S.w[k]=v;S.w.page=1;loadWatch()}
+function wSearch(v){S.w.q=v;S.w.page=1;clearTimeout(wT);wT=setTimeout(loadWatch,260)}
+function renderWatch(){const w=S.w,d=w.data,dsc=(S.health&&S.health.discover)||{};
+ if(!$('wshell')){$('v-watch').innerHTML=`<div id="wshell">
+  <div class="card pad bar" style="margin-bottom:14px"><input id="newAsin" class="field grow" placeholder="Paste Amazon URL or ASIN (several allowed, one per line or space separated)"><input id="newTgt" class="field" type="number" placeholder="Target ₹" style="width:120px"><select id="newPrio" class="field" style="width:120px"><option value="">Priority: auto</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select><button class="btn pri" onclick="addP()">Add product</button><span id="addMsg" class="sm" style="color:var(--ok)"></span></div>
+  <div class="card pad" style="margin-bottom:14px"><div class="bar" style="margin-bottom:8px"><b>Crawl Amazon</b><input id="crawlQ" list="crawlList" class="field grow" placeholder="Category (mobiles, daily_essentials …) or any word (shoes)"><datalist id="crawlList"></datalist>
+   <button class="btn pri" id="crawlGo" onclick="disc($('crawlQ').value)">Crawl</button><button class="btn" id="crawlAll" onclick="if(confirm('Crawl EVERY category? This sends many search requests and can take hours.'))disc('all')">Crawl all</button><button class="btn bad hide" id="crawlStop" onclick="post('/api/discover_stop');toast('Stopping…')">Stop</button></div>
+   <div class="sm mut">Runs only when you click — never automatically. Categories and their search prompts live in <span class="mono">categories.py</span>. If Amazon blocks search pages: <span class="mono">python tracker.py discover --from-file page.har</span></div><div class="sm b" id="crawlStatus" style="margin-top:6px"></div></div>
+  <div class="bar"><div class="seg" id="wchips"></div><span class="grow"></span><div class="row" style="position:relative"><input id="qIn" class="field" style="width:300px" placeholder="Search name, brand or ASIN" oninput="wSearch(this.value)" value="${esc(w.q)}"></div></div>
+  <div class="card"><div class="tw"><table><thead><tr><th>Product</th><th>Selling</th><th>Blocked on card</th><th>Lowest</th><th>Target ₹</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="wbody"></tbody></table></div><div class="pg" id="wpg"></div></div></div>`}
+ crawlUI();
+ setHTML('crawlList',(S.cats||[]).filter(c=>c.key!=='other').map(c=>`<option value="${c.key}">${esc(c.name)}</option>`).join(''));
+ const chips=d?d.cats:{};const total=Object.values(chips).reduce((a,b)=>a+b,0);
+ setHTML('wchips',pill(w.cat==='ALL','All ('+total.toLocaleString('en-IN')+')',"wSet('cat','ALL')")+Object.keys(chips).sort((a,b)=>chips[b]-chips[a]).map(c=>pill(w.cat===c,esc(CAT[c]||c)+' ('+chips[c]+')',`wSet('cat','${c}')`)).join(''));
+ let rows='';
+ if(!d||(w.loading&&!d.rows.length)){rows=Array.from({length:8},()=>`<tr><td><div class="row"><div class="sk" style="width:40px;height:40px"></div><div class="sk" style="width:260px"></div></div></td><td><div class="sk" style="width:60px"></div></td><td><div class="sk" style="width:70px"></div></td><td><div class="sk" style="width:60px"></div></td><td><div class="sk" style="width:70px"></div></td><td><div class="sk" style="width:60px"></div></td><td></td></tr>`).join('')}
+ else if(!d.rows.length)rows=`<tr><td colspan="8"><div class="empty">No products match. Add an ASIN above, or use Crawl.</div></td></tr>`;
+ else rows=d.rows.map(p=>{const hit=p.target&&p.upfront&&p.upfront<=p.target*1.02;
+  return `<tr><td><div class="row">${p.image?`<img class="thumb" loading="lazy" src="${esc(p.image)}">`:'<div class="thumb ph"></div>'}<div style="min-width:0"><a class="clamp" target="_blank" href="https://www.amazon.in/dp/${p.asin}">${esc(p.title||p.asin)}</a><div class="mono xs mut">${p.asin} · ${esc(CAT[p.category]||p.category||'unsorted')}</div></div></div></td>
+  <td><div class="b">${inr(p.price)}</div>${p.mrp?`<s class="xs mut">${inr(p.mrp)}</s>`:''}</td><td><div class="b" style="color:var(--ok)">${inr(p.upfront)}</div>${p.how?`<div class="xs mut" style="max-width:190px">${esc(p.how)}</div>`:''}</td><td>${inr(p.lowest)}</td>
+  <td><input class="field" type="number" style="width:105px;padding:5px 8px;${hit?'border-color:var(--ok)':''}" value="${p.target||''}" placeholder="none" onchange="setT('${p.asin}',this.value)"></td>
+  <td><select class="field" style="width:78px;padding:5px 6px" onchange="setP('${p.asin}',this.value)">${['P0','P1','P2','P3'].map(x=>`<option value="${x}" ${p.prio===x?'selected':''}>${x}${p.prio===x&&!p.prio_set?' · auto':''}</option>`).join('')}</select></td>
+  <td>${p.in_stock?'<span class="tag ok">In stock</span>':(p.checked?'<span class="tag bad">Out of stock</span>':'<span class="tag">Pending</span>')}${p.nocost?`<div class="xs mut" style="margin-top:4px">No Cost EMI ${esc(p.nocost)}</div>`:''}</td>
+  <td style="white-space:nowrap"><button class="btn sm ic" title="Price history" onclick="hist('${p.asin}')">${ic('chart')}</button> <button class="btn sm ic" title="Check now" onclick="chk('${p.asin}')">${ic('refresh')}</button> <button class="btn sm ic bad" title="Remove" onclick="delP('${p.asin}')">${ic('trash')}</button></td></tr>`}).join('');
+ setHTML('wbody',rows);
+ const tot=d?d.total:0,pages=Math.max(1,Math.ceil(tot/PS));
+ setHTML('wpg',`<span>${tot.toLocaleString('en-IN')} products · page ${w.page} of ${pages}${w.loading?' · loading…':''}</span><div class="row"><button class="btn sm" ${w.page<=1?'disabled':''} onclick="S.w.page--;loadWatch()">‹ Prev</button><button class="btn sm" ${w.page>=pages?'disabled':''} onclick="S.w.page++;loadWatch()">Next ›</button></div>`)}
+function crawlUI(){const dsc=(S.health&&S.health.discover)||{};const r=!!dsc.running;
+ if($('crawlGo')){$('crawlGo').disabled=r;$('crawlAll').disabled=r;$('crawlStop').classList.toggle('hide',!r);const e=$('crawlStatus');if(e){const t=(dsc.last||'')+(dsc.new_total?' · '+dsc.new_total+' new this session':'');if(e.textContent!==t)e.textContent=t;e.style.color=r?'var(--warn)':'var(--ok)'}}}
+async function addP(){const v=$('newAsin').value,t=$('newTgt').value;if(!v.trim())return;const r=await post('/api/products',{items:v,target:t?Number(t):null,priority:$('newPrio').value||null});$('addMsg').textContent='added '+r.added;$('newAsin').value='';loadWatch()}
+async function setP(a,v){await post('/api/priority',{asin:a,priority:v});toast('Priority '+v+' saved')}
+async function setT(a,v){await post('/api/target',{asin:a,target:v?Number(v):0});toast('Target saved')}
+async function delP(a){if(confirm('Remove '+a+'?')){await post('/api/products',{asin:a},'DELETE');loadWatch();toast('Removed')}}
+async function chk(a){await post('/api/check',{asin:a});toast('Will be re-checked in the next pass');setTimeout(()=>{if(S.tab==='watch')loadWatch()},4000)}
+async function disc(c){c=(c||'').trim();if(!c){toast('Type a category or a word first',1);return}await post('/api/discover',{category:c});toast('Crawl requested');setTimeout(loadHealth,700)}
+async function hist(a){const h=await (await fetch('/api/history?asin='+a)).json(),pr=h.map(x=>x.price).filter(Boolean);let svg='<p class="mut sm">Not enough history yet.</p>';
+ if(pr.length>1){const mn=Math.min(...pr),mx=Math.max(...pr),W=700,H=150,pts=pr.map((v,i)=>[i/(pr.length-1)*W,H-(mx===mn?H/2:(v-mn)/(mx-mn)*(H-24))-12]);
+  svg=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:170px;stroke-width:2"><polyline fill="none" stroke="var(--acc)" points="${pts.map(p=>p.join(',')).join(' ')}"/></svg><div class="row sb sm mut"><span>Low ${inr(mn)}</span><span>High ${inr(mx)}</span><span>Latest ${inr(pr[pr.length-1])}</span></div>`}
+ $('modal').innerHTML=`<div class="modal" onclick="if(event.target===this)closeModal()"><div class="card pad"><div class="row sb" style="margin-bottom:10px"><h2 style="margin:0">Price history <span class="mono xs mut">${a}</span></h2><button class="btn sm ic" onclick="closeModal()">${ic('x')}</button></div>${svg}</div></div>`}
+function closeModal(){$('modal').innerHTML=''}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
+/* ---------- categories: optimistic toggles (one click = instant change, saved in the background) ---------- */
+function loadCats(){fetch('/api/categories').then(r=>r.json()).then(c=>{S.cats=c;c.forEach(x=>CAT[x.key]=x.name);if(S.tab==='cats')renderCats();if(S.tab==='deals')renderDeals();if(S.tab==='watch')renderWatch();stats();chrome()})}
+function renderCats(){const L=S.cats;if(!L){$('v-cats').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
+ const groups=[...new Set(L.map(c=>c.group))];
+ const row=c=>`<tr data-k="${c.key}"><td><div class="b">${esc(c.name)}</div><div class="mono xs mut">${c.key}${c.prompts?' · '+c.prompts+' search prompts':''}</div></td><td class="mono mut">${c.count}</td>
+ <td><button class="sw ${c.track?'on':''}" data-k="${c.key}" data-f="track" aria-label="Track ${esc(c.name)}"></button></td><td><button class="sw ${c.alerts?'on':''}" data-k="${c.key}" data-f="alerts" aria-label="Alerts ${esc(c.name)}"></button></td>
+ <td><input class="field" type="password" autocomplete="new-password" style="width:200px;padding:6px 9px" data-k="${c.key}" data-f="bot_token" placeholder="${c.has_token?'•••• '+c.token_tail+' (saved)':(c.env_token?'from .env':'default bot')}"></td>
+ <td><input class="field" style="width:150px;padding:6px 9px" data-k="${c.key}" data-f="chat_id" value="${esc(c.chat_id||'')}" placeholder="${c.env_chat?'from .env':'default chat'}"></td>
+ <td><button class="btn sm" data-test="${c.key}">Test</button></td></tr>`;
+ $('v-cats').innerHTML=`<div class="card"><div class="pad bar" style="margin:0"><div class="grow"><h2>Per-category control</h2><div class="sm mut">Track = keep checking prices · Alerts = send to Telegram · Bot token + chat ID give a category its own bot/chat (blank = default). Saved tokens are never shown again; type a new one to replace it, a single space to clear.</div></div>
+  <div class="row wrap"><button class="btn sm" data-all='{"track":true}'>Track all on</button><button class="btn sm" data-all='{"track":false}'>Track all off</button><button class="btn sm" data-all='{"alerts":true}'>Alerts all on</button><button class="btn sm" data-all='{"alerts":false}'>Alerts all off</button></div></div>
+  <div class="tw"><table><thead><tr><th>Category</th><th>Products</th><th>Track</th><th>Alerts</th><th>Telegram bot token</th><th>Chat ID</th><th></th></tr></thead><tbody>${groups.map(g=>`<tr class="grp"><td colspan="7">${esc(g)}</td></tr>`+L.filter(c=>c.group===g).map(row).join('')).join('')}</tbody></table></div></div>`}
+$('v-cats').addEventListener('click',async e=>{
+ const sw=e.target.closest('.sw');if(sw){const c=S.cats.find(x=>x.key===sw.dataset.k),f=sw.dataset.f;c[f]=!c[f];sw.classList.toggle('on',c[f]);   /* instant */
+  try{await post('/api/category',{category:c.key,[f]:c[f]});toast((f==='track'?'Tracking ':'Alerts ')+(c[f]?'on':'off')+' · '+c.name)}catch(x){c[f]=!c[f];sw.classList.toggle('on',c[f]);toast('Could not save',1)}return}
+ const all=e.target.closest('[data-all]');if(all){const b=JSON.parse(all.dataset.all);S.cats.forEach(c=>Object.assign(c,b));renderCats();await post('/api/category_all',b);toast('Saved for all categories');return}
+ const t=e.target.closest('[data-test]');if(t){t.disabled=true;const r=await post('/api/category_test',{category:t.dataset.test});t.disabled=false;toast(r.ok?'Test message sent — check Telegram':'Not sent: '+r.error,!r.ok)}});
+$('v-cats').addEventListener('change',async e=>{const i=e.target.closest('input[data-f]');if(!i)return;const c=S.cats.find(x=>x.key===i.dataset.k),f=i.dataset.f;
+ await post('/api/category',{category:c.key,[f]:i.value});if(f==='bot_token'){c.has_token=!!i.value.trim();c.token_tail=i.value.trim().slice(-4);i.value='';i.placeholder=c.has_token?'•••• '+c.token_tail+' (saved)':'default bot'}else c.chat_id=i.value.trim();toast('Saved · '+c.name)});
+/* ---------- health ---------- */
+function renderHealth(){const m=(S.health||{}).m||{},c=(S.health||{}).cfg||{},H=S.health||{},rs=H.reasons||{},ep=H.by_ep||{};
+ const row=(a,b)=>`<div><span class="mut">${a}</span><span class="b">${b}</span></div>`;
+ setHTML('v-health',`<div class="g2"><div class="card pad"><h2>Engine</h2><div class="kvl">${row('Status',H.paused?'Paused':'Live')}${row('Uptime',Math.round((m.uptime||0)/60)+' min')}${row('Product checks',m.checks||0)}${row('Success rate',(m.success||0)+'%')}${row('Blocked responses',m.blocked||0)}${row('Errors',m.errors||0)}${row('Avg latency',(m.latency||0)+' ms')}${row('Alerts sent',m.deals||0)}</div></div>
+ <div class="card pad"><h2>Settings (.env)</h2><div class="kvl">${row('Concurrency',c.concurrency)}${row('Pass sleep',c.pass_sleep+' s')}${row('Check every (P0 / P1 / P2 / P3)',c.prio)}${row('EMI / offers refresh',c.emi_interval+' min')}${row('Telegram',c.telegram?'configured':'not configured')}${row('Proxy',c.proxy?'yes':'no')}${row('Crawling','manual only')}${row('Target-only mode',c.target_only?'on':'off')}</div></div>
+ <div class="card pad" style="grid-column:1/-1"><h2>Why Amazon refuses requests</h2><div class="kvl">${row('Request rate (last 5 min)',(H.rate5m||0)+' req/s · '+(H.refused5m||0)+' refused · cap now '+(H.cap||0)+'/s')}${Object.keys(ep).map(k=>row(esc(k),ep[k].ok+' ok / '+ep[k].blocked+' refused')).join('')}${Object.keys(rs).length?Object.entries(rs).sort((a,b)=>b[1]-a[1]).map(([k,v])=>row(esc(k),v)).join(''):'<div class="mut sm">No refusals recorded.</div>'}</div></div></div>`)}
+/* ---------- data loading: poll only small things; never rebuild what the user is touching ---------- */
+async function loadHealth(){try{S.health=await (await fetch('/api/health')).json()}catch(e){}chrome();stats();crawlUI();if(S.tab==='health')renderHealth()}
+async function loadDeals(){try{const d=await (await fetch('/api/deals')).json();
+ if(S.seen.size){const fresh=d.filter(x=>!S.seen.has(x.id));if(fresh.length){if(S.sound)chime();if(typeof Notification!=='undefined'&&Notification.permission==='granted'){const t=fresh[0];new Notification(t.title.slice(0,60),{body:inr(t.final)+' • '+t.reason})}}}
+ d.forEach(x=>S.seen.add(x.id));S.deals=d;if(S.tab==='deals')renderDeals();chrome()}catch(e){}}
+async function refreshAll(){$('rf').classList.add('spin');await Promise.all([loadHealth(),loadDeals()]);if(S.tab==='watch')loadWatch();if(S.tab==='cats')loadCats();$('rf').classList.remove('spin')}
+chrome();stats();loadHealth();loadDeals();loadCats();setTab('deals');
+setInterval(()=>{if(!document.hidden){loadHealth();loadDeals()}},6000);
+setInterval(()=>{if(!document.hidden&&S.tab==='watch'&&!document.activeElement.matches('input'))loadWatch()},30000);
+</script></body></html>
+'''
+
+
+class QuietServer(ThreadingHTTPServer):
+    """Dashboard server that ignores browsers closing a tab/refreshing mid-response (WinError 10053 / broken pipe)."""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):  # noqa: ANN001
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, OSError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def make_handler(store: Store):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):  # silence
+            pass
+
+        def _json(self, obj: Any, code: int = 200) -> None:
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _body(self) -> Dict[str, Any]:
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                return json.loads(self.rfile.read(n) or b"{}")
+            except Exception:  # noqa: BLE001
+                return {}
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/api/products":
+                from urllib.parse import parse_qs
+                qs = parse_qs(self.path.partition("?")[2])
+                g = lambda k, d="": (qs.get(k) or [d])[0]  # noqa: E731
+                size = max(1, min(200, int(g("size", "50") or 50)))
+                page = max(1, int(g("page", "1") or 1))
+                total, found = store.list_page(g("cat", "ALL"), g("q").strip(), size, (page - 1) * size)
+                rows = []
+                for r in found:
+                    emi = json.loads(r["emi"] or "[]")
+                    nc = max((p["tenure"] for b in emi for p in b["nocost"]), default=0)
+                    price = r["price"] or r["list_price"]
+                    best = best_upfront(r["price"], json.loads(r["cards"] or "{}"), emi) if r["price"] else {"amount": price, "how": ""}
+                    rows.append({"asin": r["asin"], "title": r["title"], "category": r["category"], "image": r["image"], "price": price,
+                                 "mrp": r["mrp"] or r["list_mrp"], "lowest": r["lowest"], "target": r["target_price"],
+                                 "upfront": best["amount"], "how": best.get("how", ""), "in_stock": bool(r["in_stock"]),
+                                 "prio": eff_priority(r), "prio_set": bool(r["priority"]), "checked": r["last_checked"], "nocost": f"up to {nc} months" if nc else ""})
+                return self._json({"total": total, "rows": rows, "cats": store.cat_counts()})
+            if path == "/api/categories":
+                counts = store.cat_counts()
+                out = []
+                for c in list(CAT_DEFS) + ["other"]:
+                    st = store.cat_get(c)
+                    K = c.upper()
+                    d = CAT_DEFS.get(c)
+                    out.append({"key": c, "name": d["name"] if d else "Other / unsorted", "group": d["group"] if d else "Others",
+                                "prompts": len(d["prompts"]) if d else 0, "count": counts.get(c, 0), "track": st["track"], "alerts": st["alerts"],
+                                "chat_id": st["chat_id"], "env_chat": bool(env(f"TELEGRAM_CHAT_ID_{K}")),
+                                "has_token": bool(st["bot_token"]), "token_tail": st["bot_token"][-4:] if st["bot_token"] else "",
+                                "env_token": bool(env(f"TELEGRAM_BOT_TOKEN_{K}"))})
+                return self._json(out)
+            if path == "/api/deals":
+                return self._json([{k: r[k] for k in r.keys()} for r in store.recent_alerts(60)])
+            if path == "/api/history":
+                from urllib.parse import parse_qs
+                asin = (parse_qs(self.path.partition("?")[2]).get("asin") or [""])[0]
+                return self._json([{"at": r["at"], "price": r["price"], "in_stock": r["in_stock"]} for r in store.price_history(asin)])
+            if path == "/api/health":
+                by = store.cat_counts()
+                up = max(1.0, time.time() - STATE["started"])
+                n = max(1, STATE["checks"])
+                recent = [x for x in STATE["recent"] if x[0] >= time.time() - 300]
+                return self._json({"paused": STATE["paused"], "by_cat": by, "reasons": STATE["reasons"], "by_ep": STATE["by_ep"],
+                                   "rate5m": round(len(recent) / 300, 2), "cap": STATE.get("rps", MAX_RPS), "refused5m": sum(x[1] for x in recent), "discover": STATE["discover"],
+                                   "m": {"products": sum(by.values()), "deals": store.alert_count(), "checks": STATE["checks"], "rps": round(STATE["checks"] / up, 2),
+                                         "latency": int(STATE["lat_ms"] / n), "uptime": int(up), "blocked": STATE["blocked"], "errors": STATE["errors"],
+                                         "success": round(STATE["ok"] / n * 100, 1) if STATE["checks"] else 100},
+                                   "cfg": {"concurrency": CONCURRENCY, "pass_sleep": int(PASS_SLEEP), "prio": " / ".join(f"{PRIO_SECONDS[p] / 60:g}m" for p in ("P0", "P1", "P2", "P3")), "emi_interval": int(EMI_INTERVAL / 60),
+                                           "telegram": bool(BOT_TOKEN and CHAT_ID), "proxy": bool(PROXY), "discover": False, "cats": "",
+                                           "target_only": TARGET_ONLY}})
+            body = PAGE.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            d = self._body()
+            if self.path == "/api/products":
+                asins = extract_asins(str(d.get("items", "")))
+                n = sum(store.add(a, d.get("target"), d.get("priority")) for a in asins)
+                return self._json({"added": n, "asins": asins})
+            if self.path == "/api/priority":
+                store.set_priority(str(d.get("asin", "")).upper(), d.get("priority"))
+                return self._json({"ok": True})
+            if self.path == "/api/target":
+                store.set_target(str(d.get("asin", "")), d.get("target"))
+                return self._json({"ok": True})
+            if self.path == "/api/category":
+                c = str(d.get("category", ""))
+                if c in CAT_DEFS or c == "other":
+                    store.cat_set(c, track=d.get("track"), alerts=d.get("alerts"), chat_id=d.get("chat_id"), bot_token=d.get("bot_token"))
+                return self._json({"ok": True})
+            if self.path == "/api/category_test":
+                c = str(d.get("category", ""))
+                token, chat, why = tg_route(store, c)
+                if not (token and chat):
+                    return self._json({"ok": False, "error": why})
+                name = CAT_DEFS[c]["name"] if c in CAT_DEFS else c
+                try:
+                    r = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage", timeout=15,
+                                   json={"chat_id": chat, "text": f"\u2705 Test: {name} alerts will arrive here. {HANDLE}"})
+                    return self._json({"ok": r.status_code == 200, "error": "" if r.status_code == 200 else f"Telegram says: {r.json().get('description', r.status_code)}"})
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"ok": False, "error": type(e).__name__})
+            if self.path == "/api/category_all":
+                for c in list(CAT_DEFS) + ["other"]:
+                    store.cat_set(c, track=d.get("track"), alerts=d.get("alerts"))
+                return self._json({"ok": True})
+            if self.path == "/api/check":
+                store.update(str(d.get("asin", "")).upper(), next_check=0, last_checked=0)
+                return self._json({"ok": True})
+            if self.path in ("/api/pause", "/api/resume"):
+                STATE["paused"] = self.path.endswith("pause")
+                return self._json({"paused": STATE["paused"]})
+            if self.path == "/api/discover":
+                text = str(d.get("category", "")).strip()
+                if text and not STATE["discover"]["running"]:
+                    STATE["discover_now"] = text.lower() if (text.lower() == "all" or text.lower() in CAT_DEFS) else "kw:" + text
+                return self._json({"ok": True})
+            if self.path == "/api/discover_stop":
+                STATE["discover"]["stop"] = True
+                return self._json({"ok": True})
+            self._json({"error": "not found"}, 404)
+
+        def do_DELETE(self):
+            store.remove(str(self._body().get("asin", "")))
+            self._json({"ok": True})
+
+    return H
+
+
+# --------------------------------------------------------------------------- CLI

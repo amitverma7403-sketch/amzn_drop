@@ -1,0 +1,24 @@
+# secrets - never upload these
+.env
+.env.*
+!.env.example
+proxies.txt
+*.har
+
+# local data created by the tracker
+*.db
+*.db-wal
+*.db-shm
+*.log
+blocked_*.txt
+*.csv
+*.xlsx
+*.xls
+stores_*.json
+*_pin.json
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
