@@ -92,6 +92,8 @@ ip:port:username:password
 
 (A full URL like `http://user:pass@host:port` also works.) This file is private too and is never uploaded.
 
+**Per-IP sessions (optional):** with `SESSION_MODE=on` each proxy IP opens one normal browser-like session (one home-page visit), keeps Amazon's own cookies and re-uses them for a while, instead of sending every request with no cookies. It does not solve or fake any check: if Amazon answers the visit with a challenge, that IP just carries on without a session. Compare with and without using `python loadtest.py --levels 20 --requests 200 --sessions off` and then `--sessions on`.
+
 **Reference prices (optional):** if you keep a rate list in Excel, set `REF_XLSX` in `.env` to that file. The tracker then alerts only when the price is at or below your reference price. The Excel file is not part of this repository.
 
 ---

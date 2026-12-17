@@ -43,6 +43,7 @@ async def run_level(eng, asins, level, max_refused, max_errors, stop_on_bad=True
     eng._sent = 0
     sem = asyncio.Semaphore(level)
     ft0, fr0 = T.STATE.get("first_try", 0), T.STATE.get("first_refused", 0)
+    sess0 = {k: T.STATE.get(k, 0) for k in ("sess_minted", "sess_failed", "sess_reused", "sess_bytes")}
     res = {"ok": 0, "blocked": 0, "gone": 0, "err": {}, "lat": [], "bytes": 0, "done": 0}
     abort = asyncio.Event()
     recent = []                       # last 50 outcomes: "ok" / "blocked" / "err"
@@ -81,6 +82,7 @@ async def run_level(eng, asins, level, max_refused, max_errors, stop_on_bad=True
     await asyncio.gather(*(one(a) for a in asins))
     secs = max(0.001, time.time() - t0)
     ft, fr = T.STATE.get("first_try", 0) - ft0, T.STATE.get("first_refused", 0) - fr0
+    sess = {k: T.STATE.get(k, 0) - sess0[k] for k in sess0}
     n_err = sum(res["err"].values())
     lat = sorted(res["lat"]) or [0]
     out = {
@@ -89,6 +91,7 @@ async def run_level(eng, asins, level, max_refused, max_errors, stop_on_bad=True
         "first_refused_pct": (fr / ft * 100) if ft else 0.0,
         "p50": statistics.median(lat), "p95": lat[int(len(lat) * 0.95) - 1] if len(lat) > 1 else lat[0],
         "kb_per_req": res["bytes"] / max(1, res["done"] - n_err) / 1024, "aborted": abort.is_set(),
+        "sess": sess,
     }
     return out
 
@@ -98,11 +101,20 @@ def show(o):
     print(f"[concurrency {o['level']:>3}] {o['sent']} requests in {o['secs']:.1f}s = {o['rps']:.1f} req/s | OK {o['ok']} | BLOCKED {o['blocked']}"
           f" | removed {o['gone']} | proxy/connection errors {o['errors']} | refused-on-first-try {o['first_refused_pct']:.1f}%"
           f" | latency p50 {o['p50']:.0f} ms, p95 {o['p95']:.0f} ms | {o['kb_per_req']:.0f} KB/request{flag}")
+    if T.SESSION_MODE:
+        z = o["sess"]
+        print(f"      sessions: {z['sess_minted']} opened, {z['sess_failed']} could not be opened, {z['sess_reused']} re-used"
+              f" | home-page visits cost {z['sess_bytes'] / 1024 / 1024:.1f} MB of proxy data in this level")
+        for k, v in sorted(T.STATE.get("sess_fail_kinds", {}).items(), key=lambda x: -x[1])[:3]:
+            print(f"      session not opened x{v}: {k}")
     for k, v in sorted(o["err_kinds"].items(), key=lambda x: -x[1])[:3]:
         print(f"      error x{v}: {k}")
 
 
 async def main(args, transport=None):
+    if args.sessions:
+        T.SESSION_MODE = args.sessions == "on"          # this test only: compare per-IP sessions on / off with the same settings
+    print(f"per-IP sessions: {'ON' if T.SESSION_MODE else 'off'}")
     eng = T.Engine(T.Store(":memory:"), transport)       # in-memory store: nothing is written to your real database
     if eng.pool is not None:
         print(f"proxy list: {len(eng.pool.entries)} IPs - {eng.pool.summary()}")
@@ -138,5 +150,6 @@ if __name__ == "__main__":
     ap.add_argument("--pause", type=int, default=15, help="seconds to rest between levels")
     ap.add_argument("--max-refused", type=float, default=25.0, help="stop if more than this %% of first tries are refused")
     ap.add_argument("--max-errors", type=float, default=30.0, help="stop if more than this %% of recent requests fail before reaching Amazon")
+    ap.add_argument("--sessions", choices=["on", "off"], help="override SESSION_MODE for this test, to compare with / without per-IP sessions")
     ap.add_argument("--no-stop", action="store_true", help="never stop early")
     asyncio.run(main(ap.parse_args()))
