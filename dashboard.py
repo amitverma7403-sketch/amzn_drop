@@ -231,7 +231,7 @@ $('v-cats').addEventListener('change',async e=>{const i=e.target.closest('input[
 function renderHealth(){const m=(S.health||{}).m||{},c=(S.health||{}).cfg||{},H=S.health||{},rs=H.reasons||{},ep=H.by_ep||{};
  const row=(a,b)=>`<div><span class="mut">${a}</span><span class="b">${b}</span></div>`;
  setHTML('v-health',`<div class="g2"><div class="card pad"><h2>Engine</h2><div class="kvl">${row('Status',H.paused?'Paused':'Live')}${row('Uptime',Math.round((m.uptime||0)/60)+' min')}${row('Product checks',m.checks||0)}${row('Success rate',(m.success||0)+'%')}${row('Blocked responses',m.blocked||0)}${row('Errors',m.errors||0)}${row('Avg latency',(m.latency||0)+' ms')}${row('Alerts sent',m.deals||0)}</div></div>
- <div class="card pad"><h2>Settings (.env)</h2><div class="kvl">${row('Concurrency',c.concurrency)}${row('Pass sleep',c.pass_sleep+' s')}${row('Check every (P0 / P1 / P2 / P3)',c.prio)}${row('EMI / offers refresh',c.emi_interval+' min')}${row('Telegram',c.telegram?'configured':'not configured')}${row('Proxy',c.proxy?'yes':'no')}${row('Crawling','manual only')}${row('Target-only mode',c.target_only?'on':'off')}</div></div>
+ <div class="card pad"><h2>Settings (.env)</h2><div class="kvl">${row('Concurrency',c.concurrency)}${row('Pass sleep',c.pass_sleep+' s')}${row('Check every (P0 / P1 / P2 / P3)',c.prio)}${row('EMI / offers refresh',c.emi_interval+' min')}${row('Telegram',c.telegram?'configured':'not configured')}${row('Proxy',c.proxy?'yes':'no')}${row('Per-IP sessions',c.sessions||'off')}${row('Crawling','manual only')}${row('Target-only mode',c.target_only?'on':'off')}</div></div>
  <div class="card pad" style="grid-column:1/-1"><h2>Why Amazon refuses requests</h2><div class="kvl">${row('Request rate (last 5 min)',(H.rate5m||0)+' req/s · '+(H.refused5m||0)+' refused · cap now '+(H.cap||0)+'/s')}${Object.keys(ep).map(k=>row(esc(k),ep[k].ok+' ok / '+ep[k].blocked+' refused')).join('')}${Object.keys(rs).length?Object.entries(rs).sort((a,b)=>b[1]-a[1]).map(([k,v])=>row(esc(k),v)).join(''):'<div class="mut sm">No refusals recorded.</div>'}</div></div></div>`)}
 /* ---------- data loading: poll only small things; never rebuild what the user is touching ---------- */
 async function loadHealth(){try{S.health=await (await fetch('/api/health')).json()}catch(e){}chrome();stats();crawlUI();if(S.tab==='health')renderHealth()}
@@ -327,7 +327,8 @@ def make_handler(store: Store):
                                          "success": round(STATE["ok"] / n * 100, 1) if STATE["checks"] else 100},
                                    "cfg": {"concurrency": CONCURRENCY, "pass_sleep": int(PASS_SLEEP), "prio": " / ".join(f"{PRIO_SECONDS[p] / 60:g}m" for p in ("P0", "P1", "P2", "P3")), "emi_interval": int(EMI_INTERVAL / 60),
                                            "telegram": bool(BOT_TOKEN and CHAT_ID), "proxy": bool(PROXY), "discover": False, "cats": "",
-                                           "target_only": TARGET_ONLY}})
+                                           "target_only": TARGET_ONLY,
+                                           "sessions": ((lambda pl: f"{sum(1 for e in pl.entries if e.sess_ok)} of {len(pl.entries)} IPs hold a session" + (" (strict: every request carries one)" if SESSION_STRICT else ""))(STATE["pool"]) if SESSION_MODE and STATE.get("pool") else "off")}})
             body = PAGE.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

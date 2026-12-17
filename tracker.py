@@ -81,9 +81,11 @@ FRESH_CONN = env("FRESH_CONNECTION_ON_RETRY", "on").lower() not in ("off", "0", 
 NEW_CONN_ALWAYS = env("NEW_CONNECTION_PER_REQUEST", "off").lower() in ("on", "1", "yes", "true")  # every request on its own connection: spreads the load over all exit IPs
 REF_SKIP_PCT = env_f("REF_SKIP_EXTRA_PCT", 25)                   # product priced this % above its sheet reference: skip the EMI/offers calls (no card offer can bring it down to the reference). 0 = never skip
 SESSION_MODE = env("SESSION_MODE", "off").lower() in ("on", "1", "yes", "true")      # on (needs proxies.txt): every proxy IP opens ONE normal browser-like session (a home-page visit), keeps its cookies and re-uses them, instead of every request arriving with no cookies at all
-SESSION_MAX_REQUESTS = int(env_f("SESSION_MAX_REQUESTS", 40))          # a session is renewed after this many requests ...
-SESSION_MAX_AGE = env_f("SESSION_MAX_AGE_MINUTES", 30) * 60            # ... or this many minutes
+SESSION_MAX_REQUESTS = int(env_f("SESSION_MAX_REQUESTS", 100))         # a session is renewed after this many requests ...
+SESSION_MAX_AGE = env_f("SESSION_MAX_AGE_MINUTES", 60) * 60            # ... or this many minutes
 SESSION_RETRY_AFTER = env_f("SESSION_RETRY_AFTER_SECONDS", 120)        # an IP whose session could not be opened is not asked again for this long
+SESSION_STRICT = env("SESSION_STRICT", "on").lower() in ("on", "1", "yes", "true")   # with SESSION_MODE=on: a request is ONLY sent through an IP that holds a session (IPs without one are skipped); 100% of requests carry a session
+SESSION_PREMINT_CONC = int(env_f("SESSION_PREMINT_CONCURRENCY", 10))   # at start every IP opens its session in the background, this many at a time
 SESSION_URL = env("SESSION_URL", BASE + "/")                           # the page visited to open a session
 SIMPLE = env("SIMPLE_MODE", "on").lower() in ("on", "1", "yes", "true")   # on: no priorities - products are taken 10 at a time, oldest-checked first, and every batch prints its time / ok / blocked
 SIMPLE_BATCH = max(1, int(env_f("SIMPLE_BATCH", 10)))
@@ -947,6 +949,15 @@ class Engine:
         e = await self.pool.acquire()
         if SESSION_MODE:
             await self._ensure_session(e)
+            if SESSION_STRICT and not e.sess_ok:
+                for _ in range(40):          # this IP has no session: take the next free IP (opening its session if it has none yet)
+                    e = await self.pool.acquire()
+                    await self._ensure_session(e)
+                    if e.sess_ok:
+                        break
+                else:
+                    STATE["sess_none"] = STATE.get("sess_none", 0) + 1
+                    raise RuntimeError("no proxy IP holds a session (SESSION_STRICT=on) - Amazon is not giving sessions to these IPs")
         try:
             r = await e.client.get(url, headers=headers, timeout=timeout)
         except Exception:
@@ -955,6 +966,30 @@ class Engine:
         if not SESSION_MODE and env("COOKIE_JAR", "on").lower() in ("off", "0", "no", "false"):
             e.client.cookies.clear()
         return r, e
+
+    def sessions_live(self) -> int:
+        return sum(1 for e in self.pool.entries if e.sess_ok) if self.pool else 0
+
+    async def premint_sessions(self) -> None:
+        """At start: every proxy IP opens its session (a few at a time, in the background) so the workers find them ready."""
+        if not (SESSION_MODE and self.pool):
+            return
+        ents = self.pool.entries
+        sem = asyncio.Semaphore(SESSION_PREMINT_CONC)
+        t0, done = time.time(), 0
+        b0 = STATE.get("sess_bytes", 0)
+
+        async def one(e: "ProxyEntry") -> None:
+            nonlocal done
+            async with sem:
+                await self._ensure_session(e)
+            done += 1
+            if done % 100 == 0:
+                log(f"[session] opening sessions: {done} of {len(ents)} IPs tried | {self.sessions_live()} live, {STATE.get('sess_failed', 0)} failed")
+        await asyncio.gather(*(one(e) for e in ents))
+        mb = (STATE.get("sess_bytes", 0) - b0) / 1024 / 1024
+        kinds = ", ".join(f"{k} x{v}" for k, v in sorted(STATE.get("sess_fail_kinds", {}).items(), key=lambda x: -x[1])[:3]) or "none"
+        log(f"[session] done in {time.time() - t0:.0f}s: {self.sessions_live()} of {len(ents)} IPs hold a session | failed: {STATE.get('sess_failed', 0)} ({kinds}) | home-page visits used {mb:.0f} MB of proxy data")
 
     async def _ensure_session(self, e: "ProxyEntry") -> None:
         """SESSION_MODE: make sure this proxy IP holds a normal browser-like session. One visit to the home page gives it Amazon's own
@@ -1325,6 +1360,9 @@ class Engine:
             log(f"[config] CONCURRENCY={CONCURRENCY} is high: with a {MAX_RPS:g} req/s cap extra workers only wait, hold proxy connections open and cause ConnectTimeout. 6-10 is enough.")
         log(f"[config] retries={BLOCK_RETRIES} fresh-connection-on-retry={'on' if FRESH_CONN else 'off'} new-connection-per-request={'on' if NEW_CONN_ALWAYS else 'off'} "
             f"auto-slowdown={'on' if AUTO_SLOWDOWN else 'off'} cookie-jar={'ON (shared by all exit IPs)' if COOKIE_JAR else 'off'} proxy-list={(str(len(self.pool.entries)) + ' IPs, ' + format(IP_GAP, 'g') + 's per IP') if self.pool else 'none'} batch={BATCH_SIZE} | check every P0/P1/P2/P3 = " + "/".join(f"{PRIO_SECONDS[p] / 60:g}m" for p in ("P0", "P1", "P2", "P3")))
+        if SESSION_MODE and self.pool is not None:
+            STATE["pool"] = self.pool
+            asyncio.create_task(self.premint_sessions())
         if SESSION_MODE and self.pool is None:
             log("[session] SESSION_MODE=on needs a proxy list (proxies.txt) - it is ignored without one")
         elif SESSION_MODE:
@@ -1372,7 +1410,7 @@ class Engine:
                 log(f"[batch {STATE['batch_no']}] {len(rows)} products | {ms:,.0f} ms | OK {s_['checked']} | BLOCKED {s_['blocked']} | other {max(0, other)} (removed/errors)"
                     f" | refused-on-first-try {STATE.get('first_refused', 0) - f0}, retries {STATE.get('retried', 0) - r0} | alerts {s_['alerts']}"
                     f" | total refusal rate {STATE.get('first_refused', 0) / ft * 100 if ft else 0:.0f}%"
-                    + (f" | sessions: {STATE.get('sess_minted', 0)} opened, {STATE.get('sess_failed', 0)} failed, {STATE.get('sess_reused', 0)} re-used" if SESSION_MODE else ""))
+                    + (f" | sessions: {self.sessions_live()} of {len(self.pool.entries)} IPs live, {STATE.get('sess_minted', 0)} opened, {STATE.get('sess_failed', 0)} failed, {STATE.get('sess_reused', 0)} re-used" if SESSION_MODE and self.pool else ""))
                 if STATE["batch_no"] % 20 == 0:
                     ci = self.store.cycle_info()
                     log(f"[cycle] {STATE['checks']} checks so far | {len(self.store.all())} products in total")
