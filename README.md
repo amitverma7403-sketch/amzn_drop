@@ -92,7 +92,7 @@ ip:port:username:password
 
 (A full URL like `http://user:pass@host:port` also works.) This file is private too and is never uploaded.
 
-**Per-IP sessions (optional):** with `SESSION_MODE=on` each proxy IP opens one normal browser-like session (one home-page visit), keeps Amazon's own cookies and re-uses them for a while, instead of sending every request with no cookies. It does not solve or fake any check: if Amazon answers the visit with a challenge, that IP just carries on without a session. **Pool mode:** add `SESSION_POOL_SIZE=10` and the tracker keeps exactly 10 live sessions, each on a different proxy IP, and spreads the requests over them (set `CONCURRENCY=50` and raise `MAX_REQUESTS_PER_SECOND`). When a session fails `SESSION_REMINT_AFTER` times in a row it is thrown away and a fresh session is opened on another IP that is not already in use. `SESSION_STRICT=on` means no request is ever sent without a session. Compare with and without using `python loadtest.py --levels 20 --requests 200 --sessions off` and then `--sessions on`.
+**Per-IP sessions (optional):** with `SESSION_MODE=on` each proxy IP opens one normal browser-like session (one home-page visit), keeps Amazon's own cookies and re-uses them for a while, instead of sending every request with no cookies. It does not solve or fake any check: if Amazon answers the visit with a challenge, that IP just carries on without a session. **Pool mode:** add `SESSION_POOL_SIZE=10` and the tracker keeps exactly 10 live sessions, each on a different proxy IP, and spreads the requests over them (set `CONCURRENCY=50` and raise `MAX_REQUESTS_PER_SECOND`). When a session fails `SESSION_REMINT_AFTER` times in a row it is thrown away and a fresh session is opened on another IP that is not already in use. `SESSION_STRICT=on` means no request is ever sent without a session.
 
 **Reference prices (optional):** if you keep a rate list in Excel, set `REF_XLSX` in `.env` to that file. The tracker then alerts only when the price is at or below your reference price. The Excel file is not part of this repository.
 
@@ -123,7 +123,8 @@ Every setting is explained in `.env.example`.
 | `categories.py` | Product categories and search phrases |
 | `refprice.py` | Reads your optional reference price Excel file |
 | `common.py` | Settings and log helpers |
-| `loadtest.py` | Optional speed test (reads only, changes nothing) |
+| `creators.py` | Amazon Creators API client (price, title, stock; up to 5 accounts used in turn) and the one-tag product link |
+| `asin_check.py` | Look at one product in full: `python3 asin_check.py B0XXXXXXXX` (reads only, saves raw answers in `raw/`) |
 | `.env.example` | Template for your private `.env` |
 
 ---

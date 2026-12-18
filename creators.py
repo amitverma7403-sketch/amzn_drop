@@ -1,0 +1,201 @@
+"""
+creators.py - Amazon Creators API client (price / title / stock for up to 10 ASINs per call) with several accounts.
+
+Accounts are read from .env (up to 5):
+    CREATORS_1_ID=...          CREATORS_1_SECRET=...        CREATORS_1_TAG=teamamit-21     CREATORS_1_VERSION=3.2
+    CREATORS_2_ID=...          ... (same names with 2, 3, 4, 5)
+    CREATORS_TOKEN_URL=        # optional, same for all accounts unless CREATORS_2_TOKEN_URL etc. is set
+    CREATORS_MARKETPLACE=www.amazon.in
+The old single-account names (CREATORS_CREDENTIAL_ID / _SECRET / CREATORS_PARTNER_TAG) still work as account 1.
+
+Each account is asked at most once per CREATORS_MIN_GAP seconds (default 1.1 = the starting limit of 1 request/second);
+the calls are spread over the accounts in turn. An account that answers 429 rests for a minute, one that answers 401/403
+(or cannot get a token) rests for 30 minutes - the next account takes over.
+
+LINKS: product_link() ALWAYS uses ONE tag for every product, whatever account fetched the data:
+    AMAZON_TAG=teamamit-21     (the same setting the tracker already uses for its alert links)
+"""
+import asyncio
+import time
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from common import env, env_f, log
+
+BASE = "https://www.amazon.in"
+API_HOST = "https://creatorsapi.amazon"
+DEFAULT_TOKEN_URL = {"3.1": "https://api.amazon.com/auth/o2/token",
+                     "3.2": "https://api.amazon.co.uk/auth/o2/token",
+                     "3.3": "https://api.amazon.co.jp/auth/o2/token"}
+RESOURCES = ["itemInfo.title", "offersV2.listings.price", "offersV2.listings.availability",
+             "offersV2.listings.isBuyBoxWinner", "offersV2.listings.dealDetails"]
+MAX_ACCOUNTS = 5
+
+
+def ci_get(d: Any, *path: str) -> Any:
+    """Walk a JSON object by key names, ignoring upper/lower case (docs show camelCase, older docs PascalCase)."""
+    for key in path:
+        if not isinstance(d, dict):
+            return None
+        d = next((v for k, v in d.items() if k.lower() == key.lower()), None)
+    return d
+
+
+def money(v: Optional[float]) -> str:
+    return "-" if v is None else "Rs " + format(int(round(v)), ",")
+
+
+class Account:
+    def __init__(self, n: int, cid: str, secret: str, tag: str, version: str, token_url: str, marketplace: str):
+        self.n, self.cid, self.secret, self.tag = n, cid, secret, tag
+        self.version, self.token_url, self.marketplace = version, token_url, marketplace
+        self.token: Optional[str] = None
+        self.token_until = 0.0
+        self.rest_until = 0.0
+        self.last_call = 0.0
+        self.calls = 0
+        self.fails = 0
+
+    def label(self) -> str:
+        return f"account {self.n} ({self.tag})"
+
+
+def load_accounts() -> List[Account]:
+    out: List[Account] = []
+    default_ver = env("CREATORS_VERSION", "3.2")
+    default_mp = env("CREATORS_MARKETPLACE", "www.amazon.in")
+    for n in range(1, MAX_ACCOUNTS + 1):
+        cid, sec, tag = env(f"CREATORS_{n}_ID"), env(f"CREATORS_{n}_SECRET"), env(f"CREATORS_{n}_TAG")
+        if n == 1:       # old single-account names
+            cid, sec, tag = cid or env("CREATORS_CREDENTIAL_ID"), sec or env("CREATORS_CREDENTIAL_SECRET"), tag or env("CREATORS_PARTNER_TAG")
+        if not (cid and sec and tag):
+            continue
+        ver = env(f"CREATORS_{n}_VERSION", default_ver)
+        url = env(f"CREATORS_{n}_TOKEN_URL") or env("CREATORS_TOKEN_URL") or DEFAULT_TOKEN_URL.get(ver, "")
+        out.append(Account(n, cid, sec, tag, ver, url, env(f"CREATORS_{n}_MARKETPLACE", default_mp)))
+    return out
+
+
+def link_tag() -> str:
+    """The ONE affiliate tag used in every link."""
+    accs = load_accounts()
+    return env("AMAZON_TAG") or env("CREATORS_LINK_TAG") or (accs[0].tag if accs else "")
+
+
+def product_link(asin: str) -> str:
+    t = link_tag()
+    return f"{BASE}/dp/{asin}" + (f"?tag={t}" if t else "")
+
+
+class CreatorsClient:
+    def __init__(self, transport: Optional[httpx.AsyncBaseTransport] = None):
+        self.http = httpx.AsyncClient(timeout=30, transport=transport)
+        self.accounts = load_accounts()
+        self.min_gap = env_f("CREATORS_MIN_GAP", 1.1)
+        self.last_account: Optional[Account] = None
+        self._rr = 0
+        self._lock = asyncio.Lock()
+
+    def configured(self) -> List[str]:
+        if not self.accounts:
+            return ["CREATORS_1_ID", "CREATORS_1_SECRET", "CREATORS_1_TAG"]
+        return [f"CREATORS_TOKEN_URL (needed for credential version {a.version}, account {a.n})" for a in self.accounts if not a.token_url]
+
+    async def _token(self, a: Account) -> str:
+        if a.token and time.time() < a.token_until - 60:
+            return a.token          # tokens last 1 hour - never ask for one per request (the token endpoint is rate-limited)
+        v3 = a.version.startswith("3")
+        body = {"grant_type": "client_credentials", "client_id": a.cid, "client_secret": a.secret,
+                "scope": "creatorsapi::default" if v3 else "creatorsapi/default"}
+        attempts = ([("json", dict(json=body))] if v3 else []) + [("form", dict(data=body))]
+        last = ""
+        for name, kw in attempts:
+            r = await self.http.post(a.token_url, **kw)
+            if r.status_code == 200 and "access_token" in r.text:
+                j = r.json()
+                a.token, a.token_until = j["access_token"], time.time() + float(j.get("expires_in", 3600))
+                return a.token
+            last = f"{name} body -> HTTP {r.status_code}: {r.text[:300]}"
+        raise PermissionError("could not get an access token. " + last)
+
+    async def _pick(self) -> Optional[Account]:
+        """Next account that is not resting; waits until its 1-request-per-gap slot is free."""
+        async with self._lock:
+            now = time.time()
+            live = [a for a in self.accounts if a.rest_until <= now]
+            if not live:
+                return None
+            live.sort(key=lambda a: (a.last_call, a.n))      # the account that has waited longest goes first
+            a = live[0]
+            wait = a.last_call + self.min_gap - now
+            a.last_call = max(now, a.last_call + self.min_gap)
+            self._rr += 1
+        if wait > 0:
+            await asyncio.sleep(wait)
+        return a
+
+    async def get_items(self, asins: List[str], resources: Optional[List[str]] = None) -> Dict[str, Any]:
+        errors: List[str] = []
+        for _ in range(len(self.accounts) + 1):
+            a = await self._pick()
+            if a is None:
+                raise RuntimeError("every Creators API account is resting: " + ("; ".join(errors) or "no account configured"))
+            try:
+                tok = await self._token(a)
+            except PermissionError as e:
+                a.rest_until, a.fails = time.time() + 1800, a.fails + 1
+                errors.append(f"{a.label()}: {e}")
+                log(f"[creators] {a.label()} resting 30 min: {e}")
+                continue
+            auth = f"Bearer {tok}" + ("" if a.version.startswith("3") else f", Version {a.version}")
+            payload = {"itemIds": asins[:10], "itemIdType": "ASIN", "resources": resources or RESOURCES,
+                       "partnerTag": a.tag, "marketplace": a.marketplace}
+            r = await self.http.post(API_HOST + "/catalog/v1/getItems", json=payload,
+                                     headers={"Authorization": auth, "Content-Type": "application/json", "x-marketplace": a.marketplace})
+            a.calls += 1
+            if r.status_code == 200:
+                self.last_account = a
+                return r.json()
+            msg = f"{a.label()}: HTTP {r.status_code}: {r.text[:300]}"
+            if r.status_code == 429:
+                a.rest_until = time.time() + 60
+                errors.append(msg)
+                log(f"[creators] {a.label()} over its limit - resting 1 min, next account takes over")
+                continue
+            if r.status_code in (401, 403):
+                a.rest_until, a.fails = time.time() + 1800, a.fails + 1
+                errors.append(msg)
+                log(f"[creators] {a.label()} refused ({r.status_code}) - resting 30 min")
+                continue
+            raise RuntimeError("getItems " + msg)       # 400 etc.: the request itself is wrong, another account would say the same
+        raise RuntimeError("no account could answer: " + "; ".join(errors))
+
+    async def close(self) -> None:
+        await self.http.aclose()
+
+
+def parse_items(resp: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """-> {asin: {title, price, mrp, seller, av_type, av_max, in_stock, deal}}  (None where the API did not send a field)"""
+    items = ci_get(resp, "itemsResult", "items")
+    out: Dict[str, Dict[str, Any]] = {}
+    for it in items if isinstance(items, list) else []:
+        asin = ci_get(it, "asin")
+        if not asin:
+            continue
+        title = ci_get(it, "itemInfo", "title", "displayValue")
+        listings = ci_get(it, "offersV2", "listings") or []
+        best = next((l for l in listings if ci_get(l, "isBuyBoxWinner")), listings[0] if listings else None)
+        price = mrp = None
+        if best:
+            amt = ci_get(best, "price", "money", "amount")
+            price = float(amt) if amt is not None else None
+            mamt = ci_get(best, "price", "savingBasis", "money", "amount")
+            mrp = float(mamt) if mamt is not None else None
+        av_type = ci_get(best, "availability", "type") if best else None
+        # no offer listing at all = nobody sells it right now; otherwise trust the availability type the API sends
+        in_stock = bool(best) and price is not None and not any(w in str(av_type or "").upper() for w in ("OUT", "UNAVAIL"))
+        out[asin] = {"title": title, "price": price, "mrp": mrp, "seller": ci_get(best, "merchantInfo", "name") if best else None,
+                     "av_type": av_type, "av_max": ci_get(best, "availability", "maxOrderQuantity") if best else None,
+                     "in_stock": in_stock, "deal": bool(ci_get(best, "dealDetails")) if best else False}
+    return out

@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tracker as T                                   # noqa: E402
-import hybrid_test as H                               # noqa: E402
+import creators as H                                  # noqa: E402
 
 FULL_RESOURCES = H.RESOURCES + ["offersV2.listings.merchantInfo", "offersV2.listings.condition", "offersV2.listings.type"]
 RAW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "raw")
@@ -74,6 +74,7 @@ async def main() -> None:
             print("path:", save(f"{asin}_api.json", json.dumps(raw, indent=2, ensure_ascii=False)))
             print("--- FULL RAW API RESPONSE ---")
             print(json.dumps(raw, indent=2, ensure_ascii=False))
+            print("answered by:", c.last_account.label() if c.last_account else "?", "| link used in alerts:", H.product_link(asin))
             got = H.parse_items(raw).get(asin)
             if got:
                 summary["api"] = got
@@ -146,14 +147,23 @@ async def main() -> None:
     print(f"title (page)  : {aod.get('title')}")
     print(f"stock         : API = {('IN STOCK' if api.get('in_stock') else 'out of stock / no offer') if api else 'n/a'} | page = {'IN STOCK' if aod.get('in_stock') else 'out of stock / no offer'}")
     print(f"price         : API = {H.money(api.get('price'))} | page = {H.money(aod.get('price'))} | MRP = {H.money(aod.get('mrp') or api.get('mrp'))}")
-    print(f"seller (page) : {aod.get('seller')} ({aod.get('seller_id')})")
+    print(f"seller        : page = {aod.get('seller')} ({aod.get('seller_id')}) | API = {api.get('seller')}")
+    print(f"link          : {H.product_link(asin)}")
     if price:
         best = T.best_upfront(price, cards, emi)
         print(f"FINAL AMOUNT  : {T.fmt_inr(best['amount'])}  (price {T.fmt_inr(price)}" + (f" - {T.fmt_inr(price - best['amount'])} via {best['how']})" if best["how"] else ", no card offer lowers it)"))
-        bank_cards = {"full": [x for x in cards["full"] if bank.lower() in x["bank"].lower()], "emi": [x for x in cards["emi"] if bank.lower() in x["bank"].lower()]}
-        if bank_cards["full"] or bank_cards["emi"]:
-            bb = T.best_upfront(price, bank_cards, emi)
-            print(f"{bank} only    : {T.fmt_inr(bb['amount'])}" + (f"  via {bb['how']}" if bb["how"] else ""))
+        # every bank's No Cost EMI from the EMI popup (the offers popup does not list every bank)
+        plans = [(price - (p.get("discount") or 0.0), bk["bank"], p["tenure"], p["monthly"]) for bk in emi for p in bk["nocost"] if p.get("discount")]
+        if plans:
+            low = min(x[0] for x in plans)
+            tied = sorted({x[1] for x in plans if abs(x[0] - low) < 1})
+            print(f"lowest EMI    : blocked on card {T.fmt_inr(low)} | banks at this amount: {', '.join(tied)}")
+        mine = [x for x in plans if bank.lower() in x[1].lower()]
+        inst = [(price - x["saving"], f"{x['bank']} instant discount") for x in cards["full"] if x["kind"] == "instant" and bank.lower() in x["bank"].lower()]
+        opts = [(x[0], f"{x[1]} No Cost EMI {x[2]}M x {T.fmt_inr(x[3])}/m") for x in mine] + inst
+        if opts:
+            o = min(opts)
+            print(f"{bank} only    : {T.fmt_inr(o[0])}  via {o[1]}")
         else:
             print(f"{bank} only    : no {bank} offer on this product")
         for line in T.best_emi_lines(emi, 6, cards, price):
