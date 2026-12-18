@@ -222,6 +222,9 @@ async def part_offers(asins: List[str], bank: str, api: Dict[str, Dict[str, Any]
             cmp_txt = "  | API price == page price" if abs(api_price - page_price) < 1 else f"  | PRICE DIFFERS: API {money(api_price)} vs page {money(page_price)}"
         print(f"  {a}  page price {money(page_price)}{cmp_txt}")
         print("      " + ("; ".join(hits) if hits else f"no {bank} offer on this product") + f"   (all banks: {len(cards['full'])} instant/cashback, {len(cards['emi'])} EMI rows)")
+        names = sorted({c["bank"] for c in cards["full"]} | {e["bank"] for e in cards["emi"]})
+        if names:
+            print("      banks seen on this product: " + "; ".join(names))
         await asyncio.sleep(pause)
     print(("PASS" if good else "FAIL") + f" - {good} of {len(asins)} products read, {refused} refused")
     if own:
