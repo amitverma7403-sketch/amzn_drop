@@ -93,10 +93,10 @@ class CreatorsClient:
             last = f"{name} body -> HTTP {r.status_code}: {r.text[:300]}"
         raise RuntimeError("could not get an access token. " + last)
 
-    async def get_items(self, asins: List[str]) -> Dict[str, Any]:
+    async def get_items(self, asins: List[str], resources: Optional[List[str]] = None) -> Dict[str, Any]:
         tok = await self.token()
         auth = f"Bearer {tok}" + ("" if self.version.startswith("3") else f", Version {self.version}")
-        payload = {"itemIds": asins[:10], "itemIdType": "ASIN", "resources": RESOURCES,
+        payload = {"itemIds": asins[:10], "itemIdType": "ASIN", "resources": resources or RESOURCES,
                    "partnerTag": self.tag, "marketplace": self.marketplace}
         r = await self.http.post(API_HOST + "/catalog/v1/getItems", json=payload,
                                  headers={"Authorization": auth, "Content-Type": "application/json", "x-marketplace": self.marketplace})
