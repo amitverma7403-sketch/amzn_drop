@@ -67,6 +67,11 @@ class Account:
         return f"account {self.n} ({self.tag})"
 
 
+def _placeholder(v: str) -> bool:
+    v = (v or "").strip().lower()
+    return v in ("", "...", "xxx", "yourtag-21", "your_id", "your_secret", "changeme") or set(v) <= set(".x*-_ ")
+
+
 def load_accounts() -> List[Account]:
     out: List[Account] = []
     default_ver = env("CREATORS_VERSION", "3.2")
@@ -75,9 +80,13 @@ def load_accounts() -> List[Account]:
         cid, sec, tag = env(f"CREATORS_{n}_ID"), env(f"CREATORS_{n}_SECRET"), env(f"CREATORS_{n}_TAG")
         if n == 1:       # old single-account names
             cid, sec, tag = cid or env("CREATORS_CREDENTIAL_ID"), sec or env("CREATORS_CREDENTIAL_SECRET"), tag or env("CREATORS_PARTNER_TAG")
-        if not (cid and sec and tag):
+        if not (cid and sec and tag) or any(_placeholder(x) for x in (cid, sec, tag)):
+            if cid or sec or tag:
+                log(f"[creators] account {n} skipped: CREATORS_{n}_ID / _SECRET / _TAG still hold empty or placeholder values (such as ...)")
             continue
-        ver = env(f"CREATORS_{n}_VERSION", default_ver)
+        ver = (env(f"CREATORS_{n}_VERSION") or default_ver or "3.2").strip()
+        if not ver[:1].isdigit():
+            ver = "3.2"
         url = env(f"CREATORS_{n}_TOKEN_URL") or env("CREATORS_TOKEN_URL") or DEFAULT_TOKEN_URL.get(ver, "")
         out.append(Account(n, cid, sec, tag, ver, url, env(f"CREATORS_{n}_MARKETPLACE", default_mp)))
     return out
@@ -178,7 +187,9 @@ class CreatorsClient:
         v3 = a.version.startswith("3")
         body = {"grant_type": "client_credentials", "client_id": a.cid, "client_secret": a.secret,
                 "scope": "creatorsapi::default" if v3 else "creatorsapi/default"}
-        attempts = ([("json", dict(json=body))] if v3 else []) + [("form", dict(data=body))]
+        v2body = dict(body, scope="creatorsapi/default")
+        # the credential version decides the order; the other style is still tried, so a wrong version number in .env cannot lock the account out
+        attempts = [("json", dict(json=body)), ("form", dict(data=v2body))] if v3 else [("form", dict(data=v2body)), ("json", dict(json=body))]
         last = ""
         for name, kw in attempts:
             r = await self.http.post(a.token_url, **kw)
@@ -186,8 +197,10 @@ class CreatorsClient:
                 j = r.json()
                 a.token, a.token_until = j["access_token"], time.time() + float(j.get("expires_in", 3600))
                 return a.token
-            last = f"{name} body -> HTTP {r.status_code}: {r.text[:300]}"
-        raise PermissionError("could not get an access token. " + last)
+            last += f"{name} body -> HTTP {r.status_code}: {r.text[:160]} | "
+        host = a.token_url.split("/")[2] if a.token_url.count("/") >= 2 else "no token url"
+        raise PermissionError(f"could not get an access token (version {a.version}, token host {host}). {last}"
+                              "Check CREATORS_1_ID / _SECRET are the Credential ID and Secret of THIS version, and CREATORS_1_VERSION matches it")
 
     async def _pick(self) -> Optional[Account]:
         """Next account that is not resting; waits until its 1-request-per-gap slot is free."""
