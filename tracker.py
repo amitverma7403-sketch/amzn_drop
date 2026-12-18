@@ -1359,6 +1359,12 @@ class Engine:
         return HYBRID
 
     # ------------------------------------------------------------------ Creators API (hybrid)
+    def _api_accounts(self) -> int:
+        try:
+            return len(self._creators().accounts)
+        except Exception:  # noqa: BLE001
+            return 1
+
     def _creators(self) -> Any:
         if self.creators is None:
             import creators as CR
@@ -1698,9 +1704,16 @@ class Engine:
             if STATE["paused"]:
                 await asyncio.sleep(2)
                 continue
-            rows = self.store.due_simple(SIMPLE_BATCH) if SIMPLE else self.store.due()[:BATCH_SIZE]
+            window = SIMPLE_BATCH
+            if SIMPLE and HYBRID and time.time() >= self._api_off_until:
+                # the API prices 10 products per call and every account may make ~1 call a second, so one pass looks at
+                # 10 x accounts x API_WINDOW_SECONDS products; adding an account makes the pass bigger (= faster) by itself
+                window = max(SIMPLE_BATCH, int(10 * max(1, self._api_accounts()) * env_f("API_WINDOW_SECONDS", 10)))
+            rows = self.store.due_simple(window) if SIMPLE else self.store.due()[:BATCH_SIZE]
             n_due = len(rows)
             rows = await self.api_screen(rows)
+            if SIMPLE and len(rows) > SIMPLE_BATCH:
+                rows = rows[:SIMPLE_BATCH]          # the rest stays due and is picked up by the next pass
             rows = await self.screen(rows)
             t0 = time.time()
             self.stats.update(checked=0, alerts=0, blocked=0, errors=0)

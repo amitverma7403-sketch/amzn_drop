@@ -107,7 +107,7 @@ class CreatorsClient:
     def __init__(self, transport: Optional[httpx.AsyncBaseTransport] = None):
         self.http = httpx.AsyncClient(timeout=30, transport=transport)
         self.accounts = load_accounts()
-        self.min_gap = env_f("CREATORS_MIN_GAP", 1.1)
+        self.min_gap = env_f("CREATORS_MIN_GAP", 1.05)
         self.last_account: Optional[Account] = None
         self._rr = 0
         self._lock = asyncio.Lock()
