@@ -76,3 +76,35 @@ def log_exception(where: str) -> None:
     import traceback
     log(f"[error] {where}: {sys.exc_info()[1]!r}")
     _write_file(traceback.format_exc().rstrip())
+
+
+def env_set(key: str, value: str, path: str = "") -> None:
+    """Change ONE line of .env (or add it) and keep every other line, comment and secret exactly as it is.
+    The previous file is kept as .env.bak. The running program sees the new value at once."""
+    path = path or os.environ.get("ENV_FILE") or os.path.join(HERE, ".env")
+    lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
+    out, done = [], False
+    for ln in lines:
+        if not done and ln.strip().startswith(key + "="):
+            out.append(f"{key}={value}")
+            done = True
+        else:
+            out.append(ln)
+    if not done:
+        out.append(f"{key}={value}")
+    if os.path.exists(path):
+        try:
+            import shutil
+            shutil.copy2(path, path + ".bak")
+        except OSError:
+            pass
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+    try:
+        if os.path.exists(path):
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+    os.environ[key] = value

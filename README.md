@@ -125,6 +125,8 @@ Every setting is explained in `.env.example`.
 | `common.py` | Settings and log helpers |
 | `creators.py` | Amazon Creators API client (price, title, stock; up to 5 accounts used in turn) and the one-tag product link |
 | `asin_check.py` | Look at one product in full: `python3 asin_check.py B0XXXXXXXX` (reads only, saves raw answers in `raw/`) |
+
+**Dashboard control room.** *Control room* tab: proxy on/off (no restart), a proxy check (exit IP and who owns it, 6 live product calls, how many Amazon refused), and one affiliate tag for every link (alerts, Copy, Open). *API & limit* tab: hybrid on/off, calls today per account, 429 errors, and **Measure limit** (sends 1, 2, 3 … requests/s for 2 s each until the first 429; run it again later and the table shows *Increased* / *Dropped*). Amazon has no API that reports your limit; the sales that raise it are shown in Associates Central -> Reports -> Link Type Performance. Changes that write to `.env` need the header `X-Radar: 1`, which the page sends itself.
 | `.env.example` | Template for your private `.env` |
 
 ---

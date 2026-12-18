@@ -16,6 +16,7 @@ LINKS: product_link() ALWAYS uses ONE tag for every product, whatever account fe
     AMAZON_TAG=teamamit-21     (the same setting the tracker already uses for its alert links)
 """
 import asyncio
+import collections
 import time
 from typing import Any, Dict, List, Optional
 
@@ -55,7 +56,12 @@ class Account:
         self.rest_until = 0.0
         self.last_call = 0.0
         self.calls = 0
+        self.ok = 0
+        self.r429 = 0
         self.fails = 0
+        self.day = ""
+        self.calls_today = 0
+        self.r429_today = 0
 
     def label(self) -> str:
         return f"account {self.n} ({self.tag})"
@@ -96,6 +102,70 @@ class CreatorsClient:
         self.last_account: Optional[Account] = None
         self._rr = 0
         self._lock = asyncio.Lock()
+        self._recent: "collections.deque[float]" = collections.deque(maxlen=5000)
+
+    def _count(self, a: Account, code: int) -> None:
+        a.calls += 1
+        today = time.strftime("%Y-%m-%d")
+        if a.day != today:
+            a.day, a.calls_today, a.r429_today = today, 0, 0
+        a.calls_today += 1
+        if code == 200:
+            a.ok += 1
+        elif code == 429:
+            a.r429 += 1
+            a.r429_today += 1
+        self._recent.append(time.time())
+
+    def rate60(self) -> float:
+        """API calls per second over the last minute (what this program really used)."""
+        now = time.time()
+        return round(sum(1 for t in self._recent if t >= now - 60) / 60.0, 2)
+
+    def stats(self) -> List[Dict[str, Any]]:
+        now = time.time()
+        return [{"n": a.n, "tag": a.tag, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
+                 "r429_today": a.r429_today if a.day == time.strftime("%Y-%m-%d") else 0, "resting_s": max(0, int(a.rest_until - now)), "fails": a.fails} for a in self.accounts]
+
+    async def probe(self, a: Account, asin: str, max_tps: int = 10, seconds: int = 2) -> Dict[str, Any]:
+        """Measure what this account may send per second RIGHT NOW: for r = 1, 2, 3 ... send r requests every second for `seconds` seconds.
+        The highest r that gets no 429 is the sustained limit (the daily quota is 8,640 x that). Stops at the first 429 to save calls."""
+        out: Dict[str, Any] = {"at": time.time(), "tps": 0, "tpd_est": 0, "calls": 0, "steps": [], "capped": False}
+        try:
+            tok = await self._token(a)
+        except PermissionError as e:
+            out["error"] = str(e)[:300]
+            return out
+        auth = f"Bearer {tok}" + ("" if a.version.startswith("3") else f", Version {a.version}")
+        payload = {"itemIds": [asin], "itemIdType": "ASIN", "resources": ["itemInfo.title"], "partnerTag": a.tag, "marketplace": a.marketplace}
+        headers = {"Authorization": auth, "Content-Type": "application/json", "x-marketplace": a.marketplace}
+
+        async def one(delay: float) -> int:
+            await asyncio.sleep(delay)
+            try:
+                r = await self.http.post(API_HOST + "/catalog/v1/getItems", json=payload, headers=headers)
+            except Exception:  # noqa: BLE001
+                return 0
+            self._count(a, r.status_code)
+            return r.status_code
+
+        await asyncio.sleep(max(0.0, a.last_call + self.min_gap - time.time()))
+        for rate in range(1, max_tps + 1):
+            codes = await asyncio.gather(*(one(i / rate) for i in range(rate * seconds)))
+            out["calls"] += len(codes)
+            a.last_call = time.time()
+            tally = dict(collections.Counter(codes))
+            out["steps"].append({"per_second": rate, "codes": tally})
+            if all(c == 200 for c in codes):
+                out["tps"] = rate
+                await asyncio.sleep(1.2)
+                continue
+            if 429 not in tally:
+                out["error"] = f"HTTP {sorted(tally)} at {rate}/s - not a rate limit (check the credentials or access)"
+            break
+        out["capped"] = out["tps"] >= max_tps
+        out["tpd_est"] = out["tps"] * 8640
+        return out
 
     def configured(self) -> List[str]:
         if not self.accounts:
@@ -153,7 +223,7 @@ class CreatorsClient:
                        "partnerTag": a.tag, "marketplace": a.marketplace}
             r = await self.http.post(API_HOST + "/catalog/v1/getItems", json=payload,
                                      headers={"Authorization": auth, "Content-Type": "application/json", "x-marketplace": a.marketplace})
-            a.calls += 1
+            self._count(a, r.status_code)
             if r.status_code == 200:
                 self.last_account = a
                 return r.json()

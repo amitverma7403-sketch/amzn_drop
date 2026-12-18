@@ -23,7 +23,7 @@ if __name__ == "__main__":      # lets dashboard.py do `import tracker` and get 
     sys.modules.setdefault("tracker", sys.modules["__main__"])
 
 # --------------------------------------------------------------------------- config
-from common import (_load_env, env, env_f, log, log_exception, IST, HERE, LOG_FILE)
+from common import (_load_env, env, env_f, env_set, log, log_exception, IST, HERE, LOG_FILE)
 from categories import (CAT_DEFS, CATEGORIES, CATEGORY_NAMES, BANDS, BRANDS, GENERIC_BANDS, GROUPS, JUNK, guess_category, prompts_for)
 
 BASE = "https://www.amazon.in"
@@ -31,7 +31,9 @@ DB_PATH = env("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__))
 BOT_TOKEN = env("TELEGRAM_BOT_TOKEN")
 CHAT_ID = env("TELEGRAM_CHAT_ID")
 HANDLE = env("TELEGRAM_HANDLE", "@Amit_tracker")
-PROXY = env("PROXY_URL") or None
+PROXY_SAVED = env("PROXY_URL") or None
+PROXY_ON = env("PROXY_ENABLED", "on").lower() not in ("off", "0", "no", "false")      # dashboard switch: off = every request goes out directly, no proxy
+PROXY = PROXY_SAVED if PROXY_ON else None
 PROXY_FILE = env("PROXY_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxies.txt"))   # one proxy per line: ip:port:user:pass (Webshare "Direct Connection" list) or a full URL
 IP_GAP = env_f("IP_GAP_SECONDS", 1.5)                            # minimum time between two requests on the SAME proxy IP
 IP_FAIL_LIMIT = int(env_f("IP_FAIL_LIMIT", 3))                   # this many refusals in a row -> that IP rests
@@ -42,6 +44,7 @@ AFFILIATE_TAG = env("AMAZON_TAG")          # optional: ?tag=yourtag-21
 CONCURRENCY = int(env_f("CONCURRENCY", 12))
 MAX_RPS = env_f("MAX_REQUESTS_PER_SECOND", 2.0)             # hard cap on ALL Amazon requests (product + EMI + offers)
 PASS_SLEEP = env_f("PASS_SLEEP_SECONDS", 60)
+HYBRID = env("HYBRID_MODE", "off").lower() in ("on", "1", "yes", "true")   # on: Creators API (10 products per call) checks price + stock first; the page is opened only when something changed
 EMI_INTERVAL = env_f("EMI_INTERVAL_MINUTES", 180) * 60              # EMI + offers popups are re-read at most this often when the price is unchanged
 MIN_OFFER_UP_INR = env_f("MIN_OFFER_UP_INR", 500)         # an existing offer must grow by at least this to alert
 MIN_FINAL_DROP_INR = env_f("MIN_FINAL_DROP_INR", 200)      # offer-only alerts must lower the final amount by this much vs the best seen
@@ -104,6 +107,20 @@ UA = env("USER_AGENT", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/53
 
 STATE: Dict[str, Any] = {"started": time.time(), "checks": 0, "ok": 0, "blocked": 0, "errors": 0, "lat_ms": 0.0, "paused": False,
                          "reasons": {}, "by_ep": {}, "samples": {}, "recent": [], "discover_now": None, "discover": {"running": False, "last": "not run yet", "last_at": None, "new_total": 0}}
+
+
+ENGINE: Optional["Engine"] = None          # the running engine (the dashboard talks to it)
+
+
+def set_tag(tag: str) -> str:
+    """ONE affiliate tag for every link (alerts + dashboard). Saved in .env as AMAZON_TAG. Returns the tag in use."""
+    global AFFILIATE_TAG
+    tag = (tag or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", tag):
+        raise ValueError("a tag looks like teamamit-21 (letters, digits, - and _ only)")
+    AFFILIATE_TAG = tag
+    env_set("AMAZON_TAG", tag)
+    return tag
 
 
 # --------------------------------------------------------------------------- parsing
@@ -402,7 +419,7 @@ class Store:
                 self.db.execute("ALTER TABLE cat_settings ADD COLUMN bot_token TEXT DEFAULT ''")
             cols = {r["name"] for r in self.db.execute("PRAGMA table_info(products)")}
             for col, ddl in (("cards", "TEXT DEFAULT '{}'"), ("card_offers", "TEXT DEFAULT '[]'"), ("cards_checked", "REAL"),
-                             ("category", "TEXT"), ("image", "TEXT"), ("offer_max", "TEXT DEFAULT '{}'"), ("emi_seen", "TEXT DEFAULT '[]'"), ("best_final", "REAL"), ("best_final_at", "REAL"), ("source", "TEXT DEFAULT 'manual'"), ("list_price", "REAL"), ("list_mrp", "REAL"), ("priority", "TEXT")):
+                             ("category", "TEXT"), ("image", "TEXT"), ("offer_max", "TEXT DEFAULT '{}'"), ("emi_seen", "TEXT DEFAULT '[]'"), ("best_final", "REAL"), ("best_final_at", "REAL"), ("source", "TEXT DEFAULT 'manual'"), ("list_price", "REAL"), ("list_mrp", "REAL"), ("priority", "TEXT"), ("prev_price", "REAL")):
                 if col not in cols:
                     self.db.execute(f"ALTER TABLE products ADD COLUMN {col} {ddl}")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_products_cat ON products(category)")
@@ -703,8 +720,40 @@ def link_for(asin: str) -> str:
     return f"{BASE}/dp/{asin}" + (f"?tag={AFFILIATE_TAG}" if AFFILIATE_TAG else "")
 
 
+def short_bank(name: str) -> str:
+    n = re.sub(r"(?i)\b(credit|debit|card|bank|emi|instaemi|limited|ltd|small finance|mastercard|no swipe)\b", " ", name or "")
+    n = re.sub(r"\s+", " ", n).strip() or (name or "").strip()
+    return n + (" Debit" if re.search(r"(?i)debit", name or "") else "")
+
+
+def banks_from(cards: Optional[Dict[str, Any]], emi: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """Every bank that has an offer on the product (payment-offers popup first, then the EMI popup), short names, no repeats."""
+    out: List[str] = []
+    seen: set = set()
+    names = [c["bank"] for c in (cards or {}).get("full", [])] + [c["bank"] for c in (cards or {}).get("emi", [])] + [b["bank"] for b in (emi or [])]
+    for nm in names:
+        sb = short_bank(nm)
+        if sb and sb.lower() not in seen:
+            seen.add(sb.lower())
+            out.append(sb)
+    return out
+
+
+def lowest_emi(price: float, emi: Optional[List[Dict[str, Any]]], cards: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Lowest amount blocked on the card over every bank's No Cost EMI plan (EMI popup) -> {blocked, bank, tenure, monthly, tied:[banks]}"""
+    best: Optional[Dict[str, Any]] = None
+    for b in emi or []:
+        for p in b["nocost"]:
+            blocked = emi_blocked(b["bank"], p["tenure"], price or p["total"], cards, p["total"], p.get("discount"))
+            if best is None or blocked < best["blocked"] - 0.5:
+                best = {"blocked": blocked, "bank": b["bank"], "tenure": p["tenure"], "monthly": p["monthly"], "tied": [short_bank(b["bank"])]}
+            elif abs(blocked - best["blocked"]) <= 0.5 and short_bank(b["bank"]) not in best["tied"]:
+                best["tied"].append(short_bank(b["bank"]))
+    return best
+
+
 def build_message(asin: str, cur: Dict[str, Any], prev_price: Optional[float], events: List[Dict[str, Any]], emi: List[Dict[str, Any]],
-                  best: Optional[Dict[str, Any]] = None, cards: Optional[Dict[str, Any]] = None) -> str:
+                  best: Optional[Dict[str, Any]] = None, cards: Optional[Dict[str, Any]] = None, old_banks: Optional[List[str]] = None) -> str:
     price = cur["price"]
     final = best["amount"] if best and best.get("how") else price
     price_line = f"\U0001F4B0Selling Price: {fmt_inr(price)}"
@@ -721,6 +770,19 @@ def build_message(asin: str, cur: Dict[str, Any], prev_price: Optional[float], e
              f"⏳Detected At: {now}", ""]
     if best and best.get("how"):
         lines += ["\U0001F3E6Bank Offer: " + htmllib.escape(best["how"]), ""]
+    if cur.get("seller") or cur.get("in_stock") is not None:
+        lines += ["\U0001F3EASeller: " + htmllib.escape(cur.get("seller") or "-") + (" | \u2705In stock" if cur.get("in_stock", True) else " | \u274cOut of stock")]
+    low = lowest_emi(price, emi, cards)
+    if low:
+        extra = [b for b in low["tied"] if short_bank(low["bank"]) != b][:4]
+        lines += [f"\U0001F4C5Lowest No Cost EMI: {htmllib.escape(low['bank'])} {low['tenure']}M × {fmt_inr(low['monthly'])}/m → Blocked on card (OTP): {fmt_inr(low['blocked'])}"
+                  + (f" (same with {htmllib.escape(', '.join(extra))}{' ...' if len(low['tied']) > 5 else ''})" if extra else "")]
+    banks = banks_from(cards, emi)
+    if banks:
+        old = {x.lower() for x in (old_banks or [])}
+        lines += ["\U0001F4B3Offers on card: " + htmllib.escape(", ".join((("\U0001F195" if (old and b.lower() not in old) else "") + b) for b in banks[:14]) + (" ..." if len(banks) > 14 else ""))]
+    if lines[-1] != "":
+        lines.append("")
     if any(e["kind"] == "EMI_NEW" for e in events) or not any(e["kind"] == "PRICE_DROP" for e in events):
         lines += [htmllib.escape(x) for x in best_emi_lines(emi, 3, cards, price)] or []
         if lines[-1] != "":
@@ -860,7 +922,15 @@ class ProxyPool:
 
 class Engine:
     def __init__(self, store: Store, transport: Optional[httpx.AsyncBaseTransport] = None):
+        global ENGINE
+        ENGINE = self
         self.store = store
+        self._base_headers: Dict[str, str] = {}
+        self._mock = transport
+        self.creators: Any = None            # creators.CreatorsClient, created on first use (HYBRID_MODE)
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self._api_off_until = 0.0
+        self._api_fail = 0
         self._screen_fail = 0
         self._screen_off_until = 0.0
         headers = {"User-Agent": UA, "Accept-Language": "en-IN,en;q=0.9", "Accept-Encoding": "gzip, deflate",
@@ -874,7 +944,9 @@ class Engine:
         else:
             kw["transport"] = transport
         self.http = httpx.AsyncClient(**kw)
-        self.pool = ProxyPool.from_file(PROXY_FILE, headers) if transport is None else None
+        self._base_headers = headers
+        self._pool_saved = ProxyPool.from_file(PROXY_FILE, headers) if transport is None else None
+        self.pool = self._pool_saved if PROXY_ON else None
         self._active: List[ProxyEntry] = []             # SESSION_POOL_SIZE mode: the sessions in use right now
         self._pool_lock = asyncio.Lock()
         if not COOKIE_JAR:
@@ -1217,7 +1289,183 @@ class Engine:
                f"&isSmxSecondaryCall=true&asin={asin}&offerListingId={listing_id}")
         return await self._get(url, {"Referer": f"{BASE}/dp/{asin}", "Accept": "text/html, */*"}, asin, retry_empty=False)
 
+    # ------------------------------------------------------------------ dashboard controls
+    def proxy_info(self) -> Dict[str, Any]:
+        masked = re.sub(r"//[^@/]*@", "//***@", PROXY_SAVED) if PROXY_SAVED else ""
+        return {"configured": bool(PROXY_SAVED or self._pool_saved), "on": bool(PROXY or self.pool), "url": masked,
+                "list": len(self._pool_saved.entries) if self._pool_saved else 0}
+
+    async def set_proxy(self, on: bool) -> Dict[str, Any]:
+        """Proxy ON/OFF without a restart: a fresh client is swapped in (requests already on their way finish on the old one)."""
+        global PROXY, PROXY_ON
+        PROXY_ON = bool(on)
+        PROXY = PROXY_SAVED if on else None
+        kw: Dict[str, Any] = dict(headers=self._base_headers, timeout=20, follow_redirects=True)
+        if self._mock is None:
+            kw["proxy"] = PROXY
+            kw["limits"] = httpx.Limits(max_connections=max(20, CONCURRENCY * 2))
+        else:
+            kw["transport"] = self._mock
+        old = self.http
+        self.http = httpx.AsyncClient(**kw)
+        if not COOKIE_JAR:
+            async def _drop_cookies(resp):  # noqa: ANN001
+                self.http.cookies.clear()
+            self.http.event_hooks["response"] = [_drop_cookies]
+        self.pool = self._pool_saved if on else None
+        env_set("PROXY_ENABLED", "on" if on else "off")
+        log(f"[control] proxy switched {'ON' if on else 'OFF'} from the dashboard" + ("" if on else " - requests now leave directly from this server's own IP"))
+        asyncio.get_running_loop().call_later(60, lambda: asyncio.ensure_future(old.aclose()))
+        return self.proxy_info()
+
+    async def proxy_check(self, n: int = 6) -> Dict[str, Any]:
+        """Is the proxy working and is Amazon blocking it? Shows the exit IP (and who owns it) and sends n normal product calls, no retries."""
+        async def ipinfo(client: httpx.AsyncClient) -> Dict[str, Any]:
+            try:
+                j = (await client.get("https://ipinfo.io/json", timeout=15)).json()
+                return {"ip": j.get("ip"), "org": j.get("org"), "city": j.get("city")}
+            except Exception as e:  # noqa: BLE001
+                return {"error": type(e).__name__}
+        out: Dict[str, Any] = {"at": time.time(), "proxy_on": bool(PROXY or self.pool), "tests": []}
+        out["exit"] = await ipinfo(self.http)
+        if PROXY or self.pool:
+            async with httpx.AsyncClient(timeout=15) as direct:
+                out["direct"] = await ipinfo(direct)
+        with self.store.lock:
+            asins = [r[0] for r in self.store.db.execute("SELECT asin FROM products ORDER BY RANDOM() LIMIT ?", (max(1, min(20, n)),))]
+        for a in asins:
+            t0 = time.time()
+            url = f"{BASE}/gp/product/ajax/aodAjaxMain/ref=dp_aod_NEW_mbc?asin={a}&m=&qid=&smid=&sourcecustomerorglistid=&sourcecustomerorglistitemid=&sr=&pc=dp"
+            try:
+                r = await self.raw_get(url, {"Referer": f"{BASE}/dp/{a}"})
+                out["tests"].append({"asin": a, "status": r.status_code, "blocked": block_reason(r.status_code, r.text), "ms": int((time.time() - t0) * 1000)})
+            except Exception as e:  # noqa: BLE001
+                out["tests"].append({"asin": a, "error": type(e).__name__, "ms": int((time.time() - t0) * 1000)})
+            await asyncio.sleep(0.6)
+        t = out["tests"]
+        out["ok"] = sum(1 for x in t if not x.get("blocked") and not x.get("error") and x.get("status") == 200)
+        out["blocked"] = sum(1 for x in t if x.get("blocked"))
+        out["errors"] = sum(1 for x in t if x.get("error"))
+        out["avg_ms"] = int(sum(x["ms"] for x in t) / len(t)) if t else 0
+        STATE["proxy_check"] = out
+        return out
+
+    def hybrid_set(self, on: bool) -> bool:
+        global HYBRID
+        HYBRID = bool(on)
+        env_set("HYBRID_MODE", "on" if on else "off")
+        self._api_off_until = 0.0
+        log(f"[control] hybrid mode (Creators API first) switched {'ON' if on else 'OFF'} from the dashboard")
+        return HYBRID
+
+    # ------------------------------------------------------------------ Creators API (hybrid)
+    def _creators(self) -> Any:
+        if self.creators is None:
+            import creators as CR
+            self.creators = CR.CreatorsClient(self._mock)
+        return self.creators
+
+    async def api_screen(self, rows: List[sqlite3.Row]) -> List[sqlite3.Row]:
+        """Price + stock of the due products from the Creators API (10 per call). A product whose price is unchanged, that the page also
+        showed in stock (or out of stock in both) and whose EMI/offers are still fresh needs no page request. Everything else goes on
+        to the normal page check. Any API problem just returns the rows untouched (the old way keeps working)."""
+        if not HYBRID or not rows or time.time() < self._api_off_until:
+            return rows
+        import creators as CR
+        cli = self._creators()
+        if not cli.accounts:
+            log("[api] HYBRID_MODE=on but no CREATORS_1_ID / _SECRET / _TAG in .env - using page checks only")
+            self._api_off_until = time.time() + 3600
+            return rows
+        while STATE.get("api_probe"):
+            await asyncio.sleep(0.5)
+        now = time.time()
+        done: set = set()
+        c0 = {k: STATE.get(k, 0) for k in ("api_same", "api_oos", "api_full", "api_calls")}
+
+        async def one(group: List[sqlite3.Row]) -> None:
+            try:
+                raw = await cli.get_items([r["asin"] for r in group])
+            except Exception as e:  # noqa: BLE001
+                self._api_fail += 1
+                STATE["api_err"] = STATE.get("api_err", 0) + 1
+                STATE["api_last_error"] = f"{type(e).__name__}: {_redact(str(e))[:200]}"
+                if self._api_fail in (1, 5, 20):
+                    log(f"[api] Creators API call failed ({self._api_fail} in a row): {STATE['api_last_error']} - these products get a normal page check")
+                if self._api_fail >= 20:
+                    self._api_off_until = time.time() + 900
+                    log("[api] 20 failures in a row - API screening paused for 15 min, page checks continue")
+                return
+            self._api_fail = 0
+            STATE["api_calls"] = STATE.get("api_calls", 0) + 1
+            got = CR.parse_items(raw)
+            for r in group:
+                g = got.get(r["asin"])
+                if g is None:
+                    STATE["api_unknown"] = STATE.get("api_unknown", 0) + 1
+                    continue
+                fields: Dict[str, Any] = {}
+                if g["title"] and not r["title"]:
+                    fields["title"] = g["title"]
+                skip = False
+                if not g["in_stock"]:
+                    if not r["in_stock"] and r["last_checked"]:       # the API and the last page check both say: not available
+                        skip = True
+                        STATE["api_oos"] = STATE.get("api_oos", 0) + 1
+                else:
+                    same = bool(r["price"]) and abs(r["price"] - g["price"]) < 0.5 and bool(r["in_stock"])
+                    fresh = bool(r["emi_checked"]) and now - r["emi_checked"] < EMI_INTERVAL
+                    if same and fresh and r["baselined"]:
+                        skip = True
+                        STATE["api_same"] = STATE.get("api_same", 0) + 1
+                if skip:
+                    fields.update(last_checked=now, fails=0, next_check=0)
+                    done.add(r["asin"])
+                else:
+                    STATE["api_full"] = STATE.get("api_full", 0) + 1
+                if fields:
+                    self.store.update(r["asin"], **fields)
+
+        groups = [rows[i:i + 10] for i in range(0, len(rows), 10)]
+        await asyncio.gather(*(one(g) for g in groups))
+        d = {k: STATE.get(k, 0) - c0[k] for k in c0}
+        log(f"[api] {len(rows)} products in {d['api_calls']} API call(s): {len(done)} need no page request "
+            f"({d['api_same']} price unchanged, {d['api_oos']} out of stock) | {len(rows) - len(done)} go on to the page check")
+        return [r for r in rows if r["asin"] not in done]
+
+    async def api_probe(self, account_n: int) -> Dict[str, Any]:
+        """Measure the per-second limit of one account right now (see creators.CreatorsClient.probe) and remember the result."""
+        cli = self._creators()
+        a = next((x for x in cli.accounts if x.n == account_n), None)
+        if a is None:
+            return {"error": f"no account {account_n}"}
+        with self.store.lock:
+            row = self.store.db.execute("SELECT asin FROM products ORDER BY RANDOM() LIMIT 1").fetchone()
+        STATE["api_probe"] = True
+        try:
+            res = await cli.probe(a, row[0] if row else "B0DSKMV3ZC")
+        finally:
+            STATE["api_probe"] = False
+        hist = json.loads(self.store.kv_get("creators_probe") or "[]")
+        hist.append({**res, "account": a.n, "tag": a.tag})
+        self.store.kv_set("creators_probe", json.dumps(hist[-30:]))
+        log(f"[api] limit probe account {a.n} ({a.tag}): {res.get('tps', 0)} requests/second sustained ({res.get('calls', 0)} calls used)")
+        return res
+
+    def creators_info(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"hybrid": HYBRID, "accounts": [], "probes": json.loads(self.store.kv_get("creators_probe") or "[]"),
+                               "counters": {k: STATE.get(k, 0) for k in ("api_calls", "api_same", "api_oos", "api_full", "api_err", "api_unknown")},
+                               "last_error": STATE.get("api_last_error", ""), "rate60": 0.0}
+        try:
+            cli = self._creators()
+            out["accounts"] = cli.stats()
+            out["rate60"] = cli.rate60()
+        except Exception as e:  # noqa: BLE001
+            out["last_error"] = f"{type(e).__name__}: {e}"
+        return out
+
     async def warmup(self, rows: List[sqlite3.Row]) -> None:
+
         """Before the 50 workers start: open the site like a browser and make 2 normal product calls one after another,
         so the first real requests do not arrive with an empty session (the cause of 'first ~13 requests blocked')."""
         if not WARMUP:
@@ -1344,6 +1592,8 @@ class Engine:
                 baselined=1 if (in_stock or row["baselined"]) else 0)
             if in_stock and cur["price"] and (row["lowest"] is None or cur["price"] < row["lowest"]):
                 fields["lowest"] = cur["price"]
+            if in_stock and cur["price"] and row["price"] and abs(cur["price"] - row["price"]) >= 0.5:
+                fields["prev_price"] = row["price"]          # the last 2 prices are always kept: price (now) + prev_price (before the last change)
             if cards is not None:
                 fields.update(cards=json.dumps(cards), card_offers=json.dumps(card_strings), cards_checked=time.time())
             if emi is not None:
@@ -1408,7 +1658,8 @@ class Engine:
                 log(f"[repeat] {asin} same offer already alerted in the last {COOLDOWN / 3600:g} h - not sent again")
                 return
             emi_now = emi if emi is not None else json.loads(row["emi"] or "[]")
-            if await self.send(build_message(asin, {**cur, "title": fields["title"]}, prev_price, events, emi_now, best, cards_now), row["category"]):
+            _old_banks = banks_from(json.loads(row["cards"] or "{}"), json.loads(row["emi"] or "[]"))
+            if await self.send(build_message(asin, {**cur, "title": fields["title"]}, prev_price, events, emi_now, best, cards_now, _old_banks), row["category"]):
                 self.store.mark_sent(key)
                 _base = prev_price if (prev_price and prev_price > cur["price"]) else (cur.get("mrp") or cur["price"])
                 _sc = deal_score(final_amount, cur.get("mrp"), prev_price)
@@ -1422,6 +1673,7 @@ class Engine:
                 log(f"ALERT sent {asin} {[e['kind'] for e in events]} {fmt_inr(final_amount)}")
 
     async def run_forever(self) -> None:
+        self.loop = asyncio.get_running_loop()
         if CONCURRENCY > 12 and not PROXY:
             log(f"[config] CONCURRENCY={CONCURRENCY} is high: with a {MAX_RPS:g} req/s cap extra workers only wait, hold proxy connections open and cause ConnectTimeout. 6-10 is enough.")
         log(f"[config] retries={BLOCK_RETRIES} fresh-connection-on-retry={'on' if FRESH_CONN else 'off'} new-connection-per-request={'on' if NEW_CONN_ALWAYS else 'off'} "
@@ -1448,12 +1700,14 @@ class Engine:
                 continue
             rows = self.store.due_simple(SIMPLE_BATCH) if SIMPLE else self.store.due()[:BATCH_SIZE]
             n_due = len(rows)
+            rows = await self.api_screen(rows)
             rows = await self.screen(rows)
             t0 = time.time()
             self.stats.update(checked=0, alerts=0, blocked=0, errors=0)
             if SIMPLE:
                 if not rows:
-                    await asyncio.sleep(2)
+                    if not n_due:
+                        await asyncio.sleep(2)
                     continue
                 STATE["batch_no"] = STATE.get("batch_no", 0) + 1
                 r0, f0 = STATE.get("retried", 0), STATE.get("first_refused", 0)

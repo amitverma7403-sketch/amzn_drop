@@ -2,6 +2,7 @@
 dashboard.py - the private web dashboard (HTML page + JSON API) served next to the tracker.
 It reads live state from tracker.py (same process); nothing here talks to Amazon.
 """
+import asyncio
 import json
 import httpx
 import sys
@@ -101,7 +102,7 @@ h2{font-size:15px;margin:0 0 6px;font-weight:650}.g2{display:grid;grid-template-
    <button class="btn" id="bSound" onclick="toggleSound()"></button><button class="btn" id="bNotif" onclick="enableNotif()"></button>
    <button class="btn" id="bSched" onclick="toggleSched()"></button><button class="btn ic" id="rf" onclick="refreshAll()" title="Refresh"></button></div>
   <div class="stats" id="stats"></div>
-  <div id="v-deals"></div><div id="v-watch" class="hide"></div><div id="v-cats" class="hide"></div><div id="v-health" class="hide"></div>
+  <div id="v-deals"></div><div id="v-watch" class="hide"></div><div id="v-cats" class="hide"></div><div id="v-ctl" class="hide"></div><div id="v-api" class="hide"></div><div id="v-health" class="hide"></div>
  </main>
 </div>
 <div class="toast" id="toast"></div><div id="modal"></div>
@@ -109,12 +110,13 @@ h2{font-size:15px;margin:0 0 6px;font-weight:650}.g2{display:grid;grid-template-
 const $=id=>document.getElementById(id),inr=n=>(n||n===0)?'₹'+Math.round(n).toLocaleString('en-IN'):'—';
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const IC={deals:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',watch:'<path d="M3 6h18M3 12h18M3 18h12"/>',cats:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+ ctl:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',api:'<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3M9 9h6v6H9z"/>',
  health:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
  refresh:'<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',play:'<path d="M7 4v16l13-8z"/>',pause:'<path d="M8 4v16M16 4v16"/>',bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/>',vol:'<path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6"/>',mute:'<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>',
  ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24">${IC[n]||''}</svg>`;
 const CAT={};let S={tab:'deals',health:null,deals:[],cats:null,dcat:'ALL',bank:'ALL',sort:'NEWEST',w:{page:1,cat:'ALL',q:'',data:null,loading:false},sound:localStorage.getItem('ar_sound')!=='false',seen:new Set(),sig:{}};
-const post=(u,b,m='POST')=>fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json());
+const post=(u,b,m='POST')=>fetch(u,{method:m,headers:{'Content-Type':'application/json','X-Radar':'1'},body:JSON.stringify(b||{})}).then(r=>r.json());
 let tt;function toast(m,err){const t=$('toast');t.textContent=m;t.className='toast show'+(err?' err':'');clearTimeout(tt);tt=setTimeout(()=>t.className='toast',2400)}
 function setHTML(id,html){const e=$(id);if(e&&S.sig[id]!==html){e.innerHTML=html;S.sig[id]=html}}   /* only touches the DOM when something changed */
 /* ---------- theme / header / nav ---------- */
@@ -125,15 +127,67 @@ function chrome(){const dark=document.documentElement.dataset.theme==='dark',h=S
  const nOn=typeof Notification!=='undefined'&&Notification.permission==='granted';$('bNotif').innerHTML=ic('bell')+(nOn?'Browser alerts on':'Enable browser alerts');$('bNotif').className='btn'+(nOn?' on':'');
  $('bSched').innerHTML=ic(run?'pause':'play')+(run?'Scheduler live':'Scheduler paused');$('bSched').className='btn'+(run?' on':'');
  $('rf').innerHTML=ic('refresh');
- const T=[['deals','Live deals',S.deals.length],['watch','Watchlist',(h.m&&h.m.products)||''],['cats','Categories & alerts',''],['health','Engine & health','']];
+ const T=[['deals','Live deals',S.deals.length],['watch','Watchlist',(h.m&&h.m.products)||''],['cats','Categories & alerts',''],['ctl','Control room',''],['api','API & limit',''],['health','Engine & health','']];
  setHTML('nav',T.map(([k,l,n])=>`<button class="nav ${S.tab===k?'on':''}" onclick="setTab('${k}')">${ic(k==='cats'?'cats':k)}${l}<span class="n">${n}</span></button>`).join(''));
  setHTML('sidebox',`<div><span class="dot ${run?'':'off'}"></span>${run?'Engine running':'Engine paused'}</div><div>Telegram: ${(h.cfg&&h.cfg.telegram)?'configured':'<b style="color:var(--bad)">not set</b>'}</div><div>Proxy: ${(h.cfg&&h.cfg.proxy)?'on':'off'}</div>`);
- $('title').textContent={deals:'Live flash deals',watch:'Watchlist',cats:'Categories, bots & alerts',health:'Engine & health'}[S.tab]}
+ $('title').textContent={deals:'Live flash deals',watch:'Watchlist',cats:'Categories, bots & alerts',ctl:'Control room',api:'Creators API & limit',health:'Engine & health'}[S.tab]}
 function stats(){const h=S.health||{m:{}},m=h.m||{},by=h.by_cat||{};const top=Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>`${v} ${esc(CAT[k]||k)}`).join(' · ')||'—';
  const c=(l,v,s,cls='')=>`<div class="stat"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
  setHTML('stats',c('Products tracked',(m.products||0).toLocaleString('en-IN'),top)+c('Deals sent',m.deals||0,'Alerts dispatched to Telegram')+c('Scans',(m.checks||0).toLocaleString('en-IN'),(m.rps||0)+'/s · latency '+(m.latency||0)+' ms')+c('Blocked / errors',(m.blocked||0)+' / '+(m.errors||0),'Uptime '+Math.round((m.uptime||0)/60)+' min',m.blocked?'':'' ))}
-function setTab(k){S.tab=k;['deals','watch','cats','health'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
- if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='health')renderHealth();if(k==='deals')renderDeals()}
+/* ---------- control room: proxy on/off + check, affiliate tag ---------- */
+const kvr=(a,b)=>`<div><span class="mut">${a}</span><span class="b">${b}</span></div>`;
+const ago=t=>{if(!t)return '—';const s=Math.max(0,Date.now()/1000-t);return s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago'};
+async function loadCtl(){try{S.ctl=await (await fetch('/api/control')).json()}catch(e){}if(S.tab==='ctl')renderCtl()}
+function renderCtl(){const c=S.ctl;if(!c){$('v-ctl').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
+ if(document.activeElement&&document.activeElement.id==='tagIn')return;   /* never rebuild while typing */
+ const p=c.proxy||{},pc=c.proxy_check;let chk='<div class="sm mut">Not checked since the program started. The check opens the exit IP page and sends 6 normal product calls (no retries) so you see the real blocking.</div>';
+ if(pc){const tests=pc.tests||[],bad=(pc.blocked||0)+(pc.errors||0),rate=tests.length?Math.round(bad/tests.length*100):0;
+  const ex=pc.exit||{},dx=pc.direct||{};
+  chk=`<div class="kvl">${kvr('Checked',ago(pc.at))}${kvr('Exit IP (what Amazon sees)',ex.error?'<span class="tag bad">'+esc(ex.error)+'</span>':esc((ex.ip||'?')+' · '+(ex.org||'')+(ex.city?' · '+ex.city:'')))}${pc.direct?kvr('Server own IP (no proxy)',dx.error?esc(dx.error):esc((dx.ip||'?')+' · '+(dx.org||''))):''}${kvr('Normal answers',`<span style="color:var(--${rate>=50?'bad':rate>0?'warn':'ok'})">${pc.ok||0} of ${tests.length}</span> · blocked/errors ${bad} (${rate}%) · average ${pc.avg_ms||0} ms`)}</div>
+  <div class="tw" style="margin-top:8px"><table><tbody>${tests.map(t=>`<tr><td class="mono xs">${t.asin}</td><td>${t.error?'<span class="tag bad">'+esc(t.error)+'</span>':(t.blocked?'<span class="tag bad">'+esc(t.blocked)+'</span>':'<span class="tag ok">OK '+t.status+'</span>')}</td><td class="mono mut">${t.ms} ms</td></tr>`).join('')}</tbody></table></div>`}
+ $('v-ctl').innerHTML=`<div class="g2">
+  <div class="card pad"><div class="row sb"><h2 style="margin:0">Proxy</h2><div class="row"><span class="tag ${p.on?'ok':'warn'}">${p.on?'ON':'OFF'}</span><button class="sw ${p.on?'on':''}" id="pxSw" onclick="toggleProxy(${!p.on})" ${p.configured?'':'disabled'} aria-label="Proxy on or off"></button></div></div>
+   <div class="kvl" style="margin-top:8px">${kvr('Configured',p.configured?'yes':'<span style="color:var(--bad)">no (PROXY_URL / proxies.txt)</span>')}${kvr('Proxy address',esc(p.url||'—'))}${p.list?kvr('Proxy list',p.list+' IPs'):''}</div>
+   <div class="sm mut" style="margin:8px 0">OFF = every request leaves from this server's own IP. Amazon blocks server IPs fast, so use it only to compare. The switch works at once, no restart, and is kept in <span class="mono">.env</span> as PROXY_ENABLED.</div>
+   <div class="row" style="margin-bottom:10px"><button class="btn pri" id="pxChk" onclick="proxyCheck()">${ic('refresh')}Check proxy &amp; blocking</button></div><div id="pxRes">${chk}</div></div>
+  <div class="card pad"><h2>Affiliate tag (all links)</h2>
+   <div class="sm mut" style="margin-bottom:10px">One tag in every product link: Telegram alerts, the Copy button and Open links here. Change it once and it applies to everything from now on, whichever Creators API account fetched the data.</div>
+   <div class="row"><input id="tagIn" class="field grow" value="${esc(c.tag||'')}" placeholder="yourtag-21" maxlength="40"><button class="btn pri" onclick="saveTag()">Save tag for all</button></div>
+   <div class="kvl" style="margin-top:12px">${kvr('Link now',`<a class="mono xs" target="_blank" rel="noreferrer" href="${esc(c.sample)}">${esc(c.sample)}</a>`)}${kvr('Saved in','.env → AMAZON_TAG')}</div>
+   <div class="sm mut" style="margin-top:10px">Links already sent to Telegram keep the tag they had. Amazon only credits sales to the tag in the link, so check it twice.</div></div></div>`}
+async function toggleProxy(on){if(!on&&!confirm('Switch the proxy OFF? Requests will leave from the server IP and Amazon will probably block them.'))return;const r=await post('/api/proxy',{on});if(r.error){toast(r.error,1);return}toast('Proxy '+(on?'ON':'OFF'));loadCtl();loadHealth()}
+async function proxyCheck(){const b=$('pxChk');b.disabled=true;b.classList.add('spin');toast('Checking… about 15 seconds');try{const r=await post('/api/proxy_check',{n:6});if(r.error)toast(r.error,1);else toast('Proxy check done')}catch(e){toast('Check failed',1)}b.disabled=false;b.classList.remove('spin');loadCtl()}
+async function saveTag(){const v=$('tagIn').value.trim();const r=await post('/api/tag',{tag:v});if(r.ok){toast('Tag saved for all links: '+r.tag);loadCtl();loadDeals();if(S.tab==='watch')loadWatch()}else toast(r.error||'Not saved',1)}
+/* ---------- Creators API: usage + how to see that the limit grew ---------- */
+async function loadApi(){try{S.api=await (await fetch('/api/creators')).json()}catch(e){}if(S.tab==='api')renderApi()}
+function renderApi(){const a=S.api;if(!a){$('v-api').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
+ const k=a.counters||{},skipped=(k.api_same||0)+(k.api_oos||0),byAcc={};(a.probes||[]).forEach(p=>{(byAcc[p.account]=byAcc[p.account]||[]).push(p)});
+ const last=n=>{const L=byAcc[n]||[];return L[L.length-1]},first=n=>(byAcc[n]||[])[0];
+ const verdict=n=>{const L=byAcc[n]||[];if(!L.length)return '<span class="mut">not measured</span>';const l=L[L.length-1],pr=L.length>1?L[L.length-2]:null;
+  const base=`<b>${l.tps}</b> req/s · ~${(l.tpd_est||0).toLocaleString('en-IN')} calls/day · ${ago(l.at)}`;
+  if(l.error)return `<span class="tag bad">${esc(String(l.error).slice(0,60))}</span>`;
+  if(!pr)return base+' <span class="tag">first measurement</span>';
+  return base+(l.tps>pr.tps?` <span class="tag ok">Increased from ${pr.tps}</span>`:l.tps<pr.tps?` <span class="tag bad">Dropped from ${pr.tps}</span>`:' <span class="tag">same as before</span>')};
+ const accs=(a.accounts||[]).map(x=>{const cap=(last(x.n)?last(x.n).tpd_est:8640)||8640,pct=Math.min(100,Math.round(x.calls_today/cap*100));
+  return `<tr><td class="b">#${x.n}</td><td class="mono xs">${esc(x.tag)}</td><td><div class="b">${x.calls_today.toLocaleString('en-IN')} <span class="mut">of ~${cap.toLocaleString('en-IN')} today</span></div><div style="height:4px;border-radius:3px;background:var(--bg2);margin-top:5px"><div style="height:4px;border-radius:3px;width:${pct}%;background:var(--${pct>85?'bad':pct>60?'warn':'ok'})"></div></div></td>
+   <td>${x.r429_today?`<span class="tag bad">${x.r429_today} today</span>`:'<span class="tag ok">none</span>'}</td><td>${x.resting_s?`<span class="tag warn">resting ${x.resting_s}s</span>`:'<span class="tag ok">ready</span>'}</td><td>${verdict(x.n)}</td>
+   <td><button class="btn sm" onclick="probeApi(${x.n})" id="pb${x.n}">Measure limit</button></td></tr>`}).join('');
+ const hist=(a.probes||[]).slice().reverse().slice(0,12).map(p=>`<tr><td>${new Date(p.at*1000).toLocaleString([],{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</td><td>#${p.account} <span class="mono xs mut">${esc(p.tag||'')}</span></td><td class="b">${p.tps} req/s</td><td class="mono mut">${(p.tpd_est||0).toLocaleString('en-IN')} / day</td><td class="mut xs">${(p.steps||[]).map(s=>s.per_second+'/s: '+Object.entries(s.codes).map(([c,n])=>n+'×'+c).join(' ')).join(' · ')}</td></tr>`).join('');
+ $('v-api').innerHTML=`<div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+  <div class="stat"><div class="l">Hybrid mode</div><div class="v"><button class="sw ${a.hybrid?'on':''}" onclick="toggleHybrid(${!a.hybrid})" aria-label="Hybrid mode"></button></div><div class="s">${a.hybrid?'API checks price + stock first':'off: every product opens its page'}</div></div>
+  <div class="stat"><div class="l">API calls (this run)</div><div class="v">${(k.api_calls||0).toLocaleString('en-IN')}</div><div class="s">${a.rate60} calls/s in the last minute</div></div>
+  <div class="stat"><div class="l">Page requests saved</div><div class="v" style="color:var(--ok)">${skipped.toLocaleString('en-IN')}</div><div class="s">${(k.api_same||0)} price unchanged · ${(k.api_oos||0)} out of stock</div></div>
+  <div class="stat"><div class="l">Sent on to page check</div><div class="v">${(k.api_full||0).toLocaleString('en-IN')}</div><div class="s">${(k.api_err||0)} API errors${a.last_error?' · '+esc(a.last_error.slice(0,70)):''}</div></div></div>
+ <div class="card" style="margin-bottom:14px"><div class="pad"><h2>Accounts and the limit Amazon gives each</h2><div class="sm mut">Press <b>Measure limit</b>: it sends 1, 2, 3 … requests per second for two seconds each and stops at the first “429 too many requests”. The highest clean rate is your real limit today. Run it again after a few days and the table says <span class="tag ok">Increased</span> when Amazon has raised it.</div></div>
+  <div class="tw"><table><thead><tr><th>Account</th><th>Tag</th><th>Calls today</th><th>429 errors</th><th>State</th><th>Measured limit</th><th></th></tr></thead><tbody>${accs||'<tr><td colspan="7"><div class="empty">No account in .env yet (CREATORS_1_ID, CREATORS_1_SECRET, CREATORS_1_TAG).</div></td></tr>'}</tbody></table></div></div>
+ <div class="g2"><div class="card pad"><h2>How Amazon sets the limit</h2><div class="kvl">${kvr('Start','1 request/s · 8,640 a day (first 30 days)')}${kvr('Growth','more with the sales your API links bring')}${kvr('Maximum','10 requests/s')}${kvr('One request','up to 10 products')}${kvr('Too fast','429 error')}</div>
+   <div class="sm mut" style="margin-top:10px">Check the sales Amazon credits to the API in <b>Associates Central → Reports → Link Type Performance</b>. The limit is recalculated daily from the last 30 days of shipped revenue, so it moves slowly: measure here once a week.</div></div>
+  <div class="card"><div class="pad" style="padding-bottom:6px"><h2>Measurements</h2></div><div class="tw"><table><thead><tr><th>When</th><th>Account</th><th>Limit</th><th>Daily</th><th>Steps</th></tr></thead><tbody>${hist||'<tr><td colspan="5"><div class="empty">Nothing measured yet.</div></td></tr>'}</tbody></table></div></div></div>`}
+async function toggleHybrid(on){const r=await post('/api/hybrid',{on});if(r.error){toast(r.error,1);return}toast('Hybrid mode '+(on?'ON':'OFF'));loadApi()}
+async function probeApi(n){const b=$('pb'+n);if(b){b.disabled=true;b.textContent='Measuring… (up to 40 s)'}try{const r=await post('/api/creators_probe',{account:n});if(r.error)toast(r.error,1);else toast('Limit measured: '+r.tps+' requests/second')}catch(e){toast('Measurement failed',1)}loadApi()}
+
+function setTab(k){S.tab=k;['deals','watch','cats','ctl','api','health'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
+ if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='ctl'){renderCtl();loadCtl()}if(k==='api'){renderApi();loadApi()}if(k==='health')renderHealth();if(k==='deals')renderDeals()}
 /* ---------- chime / notifications / scheduler ---------- */
 function chime(){try{const C=window.AudioContext||window.webkitAudioContext,c=new C();[[880,0,.16],[1174.66,.1,.32]].forEach(([f,a,b])=>{const o=c.createOscillator(),g=c.createGain();o.frequency.value=f;g.gain.setValueAtTime(.2,c.currentTime+a);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+b);o.connect(g);g.connect(c.destination);o.start(c.currentTime+a);o.stop(c.currentTime+b)})}catch(e){}}
 function toggleSound(){S.sound=!S.sound;localStorage.setItem('ar_sound',S.sound);if(S.sound)chime();chrome()}
@@ -160,9 +214,10 @@ function renderDeals(){
    <div><span class="b" style="color:var(--ok)">Blocked on card (OTP)</span><span class="final">${inr(d.final)}</span></div>
    <div><span class="mut">You save</span><span class="b">${inr(d.saving)} <span class="mut b">(${d.pct}%)</span></span></div></div>
   <div class="notes">${d.bank?`<div class="note" title="${esc(d.bank)}"><b>Bank</b> · ${esc(d.bank)}</div>`:''}${d.emi?`<div class="note mono xs" title="${esc(d.emi)}">${esc(d.emi)}</div>`:''}<div class="note t3" title="${esc(d.reason)}"><b>Trigger</b> · ${esc(d.reason)}</div></div>
-  <div class="row sb foot"><span class="mono xs mut">${d.asin}</span><div class="row"><button class="btn sm" onclick="copyLink('${d.asin}')">${ic('copy')}Copy</button><a class="btn sm pri" target="_blank" rel="noreferrer" href="https://www.amazon.in/dp/${d.asin}">Open ${ic('ext')}</a></div></div></div>`}h+='</div>'}
+  <div class="row sb foot"><span class="mono xs mut">${d.asin}</span><div class="row"><button class="btn sm" onclick="copyLink('${d.asin}')">${ic('copy')}Copy</button><a class="btn sm pri" target="_blank" rel="noreferrer" href="${lk(d.asin)}">Open ${ic('ext')}</a></div></div></div>`}h+='</div>'}
  setHTML('v-deals',h)}
-function copyLink(a){navigator.clipboard.writeText('https://www.amazon.in/dp/'+a);toast('Link copied')}
+const lk=a=>'https://www.amazon.in/dp/'+a+(S.tag?'?tag='+S.tag:'');
+function copyLink(a){navigator.clipboard.writeText(lk(a));toast('Link copied')}
 /* ---------- watchlist (server-side paging: only 50 rows are ever fetched) ---------- */
 const PS=50;let wT=null,wReq=0;
 function loadWatch(keepFocus){const w=S.w;w.loading=true;renderWatch();const id=++wReq;
@@ -176,17 +231,17 @@ function renderWatch(){const w=S.w,d=w.data,dsc=(S.health&&S.health.discover)||{
    <button class="btn pri" id="crawlGo" onclick="disc($('crawlQ').value)">Crawl</button><button class="btn" id="crawlAll" onclick="if(confirm('Crawl EVERY category? This sends many search requests and can take hours.'))disc('all')">Crawl all</button><button class="btn bad hide" id="crawlStop" onclick="post('/api/discover_stop');toast('Stopping…')">Stop</button></div>
    <div class="sm mut">Runs only when you click — never automatically. Categories and their search prompts live in <span class="mono">categories.py</span>. If Amazon blocks search pages: <span class="mono">python tracker.py discover --from-file page.har</span></div><div class="sm b" id="crawlStatus" style="margin-top:6px"></div></div>
   <div class="bar"><div class="seg" id="wchips"></div><span class="grow"></span><div class="row" style="position:relative"><input id="qIn" class="field" style="width:300px" placeholder="Search name, brand or ASIN" oninput="wSearch(this.value)" value="${esc(w.q)}"></div></div>
-  <div class="card"><div class="tw"><table><thead><tr><th>Product</th><th>Selling</th><th>Blocked on card</th><th>Lowest</th><th>Target ₹</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="wbody"></tbody></table></div><div class="pg" id="wpg"></div></div></div>`}
+  <div class="card"><div class="tw"><table><thead><tr><th>Product</th><th>Selling</th><th>Last price</th><th>Blocked on card</th><th>Lowest</th><th>Target ₹</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="wbody"></tbody></table></div><div class="pg" id="wpg"></div></div></div>`}
  crawlUI();
  setHTML('crawlList',(S.cats||[]).filter(c=>c.key!=='other').map(c=>`<option value="${c.key}">${esc(c.name)}</option>`).join(''));
  const chips=d?d.cats:{};const total=Object.values(chips).reduce((a,b)=>a+b,0);
  setHTML('wchips',pill(w.cat==='ALL','All ('+total.toLocaleString('en-IN')+')',"wSet('cat','ALL')")+Object.keys(chips).sort((a,b)=>chips[b]-chips[a]).map(c=>pill(w.cat===c,esc(CAT[c]||c)+' ('+chips[c]+')',`wSet('cat','${c}')`)).join(''));
  let rows='';
  if(!d||(w.loading&&!d.rows.length)){rows=Array.from({length:8},()=>`<tr><td><div class="row"><div class="sk" style="width:40px;height:40px"></div><div class="sk" style="width:260px"></div></div></td><td><div class="sk" style="width:60px"></div></td><td><div class="sk" style="width:70px"></div></td><td><div class="sk" style="width:60px"></div></td><td><div class="sk" style="width:70px"></div></td><td><div class="sk" style="width:60px"></div></td><td></td></tr>`).join('')}
- else if(!d.rows.length)rows=`<tr><td colspan="8"><div class="empty">No products match. Add an ASIN above, or use Crawl.</div></td></tr>`;
+ else if(!d.rows.length)rows=`<tr><td colspan="9"><div class="empty">No products match. Add an ASIN above, or use Crawl.</div></td></tr>`;
  else rows=d.rows.map(p=>{const hit=p.target&&p.upfront&&p.upfront<=p.target*1.02;
-  return `<tr><td><div class="row">${p.image?`<img class="thumb" loading="lazy" src="${esc(p.image)}">`:'<div class="thumb ph"></div>'}<div style="min-width:0"><a class="clamp" target="_blank" href="https://www.amazon.in/dp/${p.asin}">${esc(p.title||p.asin)}</a><div class="mono xs mut">${p.asin} · ${esc(CAT[p.category]||p.category||'unsorted')}</div></div></div></td>
-  <td><div class="b">${inr(p.price)}</div>${p.mrp?`<s class="xs mut">${inr(p.mrp)}</s>`:''}</td><td><div class="b" style="color:var(--ok)">${inr(p.upfront)}</div>${p.how?`<div class="xs mut" style="max-width:190px">${esc(p.how)}</div>`:''}</td><td>${inr(p.lowest)}</td>
+  return `<tr><td><div class="row">${p.image?`<img class="thumb" loading="lazy" src="${esc(p.image)}">`:'<div class="thumb ph"></div>'}<div style="min-width:0"><a class="clamp" target="_blank" href="${lk(p.asin)}">${esc(p.title||p.asin)}</a><div class="mono xs mut">${p.asin} · ${esc(CAT[p.category]||p.category||'unsorted')}</div></div></div></td>
+  <td><div class="b">${inr(p.price)}</div>${p.mrp?`<s class="xs mut">${inr(p.mrp)}</s>`:''}</td><td>${p.prev?`<div>${inr(p.prev)}</div><div class="xs" style="color:var(--${p.price<p.prev?'ok':'bad'})">${p.price<p.prev?'▼ dropped ':'▲ rose '}${inr(Math.abs(p.price-p.prev))}</div>`:'<span class="mut">—</span>'}</td><td><div class="b" style="color:var(--ok)">${inr(p.upfront)}</div>${p.how?`<div class="xs mut" style="max-width:190px">${esc(p.how)}</div>`:''}</td><td>${inr(p.lowest)}</td>
   <td><input class="field" type="number" style="width:105px;padding:5px 8px;${hit?'border-color:var(--ok)':''}" value="${p.target||''}" placeholder="none" onchange="setT('${p.asin}',this.value)"></td>
   <td><select class="field" style="width:78px;padding:5px 6px" onchange="setP('${p.asin}',this.value)">${['P0','P1','P2','P3'].map(x=>`<option value="${x}" ${p.prio===x?'selected':''}>${x}${p.prio===x&&!p.prio_set?' · auto':''}</option>`).join('')}</select></td>
   <td>${p.in_stock?'<span class="tag ok">In stock</span>':(p.checked?'<span class="tag bad">Out of stock</span>':'<span class="tag">Pending</span>')}${p.nocost?`<div class="xs mut" style="margin-top:4px">No Cost EMI ${esc(p.nocost)}</div>`:''}</td>
@@ -234,13 +289,13 @@ function renderHealth(){const m=(S.health||{}).m||{},c=(S.health||{}).cfg||{},H=
  <div class="card pad"><h2>Settings (.env)</h2><div class="kvl">${row('Concurrency',c.concurrency)}${row('Pass sleep',c.pass_sleep+' s')}${row('Check every (P0 / P1 / P2 / P3)',c.prio)}${row('EMI / offers refresh',c.emi_interval+' min')}${row('Telegram',c.telegram?'configured':'not configured')}${row('Proxy',c.proxy?'yes':'no')}${row('Per-IP sessions',c.sessions||'off')}${row('Crawling','manual only')}${row('Target-only mode',c.target_only?'on':'off')}</div></div>
  <div class="card pad" style="grid-column:1/-1"><h2>Why Amazon refuses requests</h2><div class="kvl">${row('Request rate (last 5 min)',(H.rate5m||0)+' req/s · '+(H.refused5m||0)+' refused · cap now '+(H.cap||0)+'/s')}${Object.keys(ep).map(k=>row(esc(k),ep[k].ok+' ok / '+ep[k].blocked+' refused')).join('')}${Object.keys(rs).length?Object.entries(rs).sort((a,b)=>b[1]-a[1]).map(([k,v])=>row(esc(k),v)).join(''):'<div class="mut sm">No refusals recorded.</div>'}</div></div></div>`)}
 /* ---------- data loading: poll only small things; never rebuild what the user is touching ---------- */
-async function loadHealth(){try{S.health=await (await fetch('/api/health')).json()}catch(e){}chrome();stats();crawlUI();if(S.tab==='health')renderHealth()}
+async function loadHealth(){try{S.health=await (await fetch('/api/health')).json();S.tag=S.health.tag||''}catch(e){}chrome();stats();crawlUI();if(S.tab==='health')renderHealth()}
 async function loadDeals(){try{const d=await (await fetch('/api/deals')).json();
  if(S.seen.size){const fresh=d.filter(x=>!S.seen.has(x.id));if(fresh.length){if(S.sound)chime();if(typeof Notification!=='undefined'&&Notification.permission==='granted'){const t=fresh[0];new Notification(t.title.slice(0,60),{body:inr(t.final)+' • '+t.reason})}}}
  d.forEach(x=>S.seen.add(x.id));S.deals=d;if(S.tab==='deals')renderDeals();chrome()}catch(e){}}
 async function refreshAll(){$('rf').classList.add('spin');await Promise.all([loadHealth(),loadDeals()]);if(S.tab==='watch')loadWatch();if(S.tab==='cats')loadCats();$('rf').classList.remove('spin')}
 chrome();stats();loadHealth();loadDeals();loadCats();setTab('deals');
-setInterval(()=>{if(!document.hidden){loadHealth();loadDeals()}},6000);
+setInterval(()=>{if(!document.hidden){loadHealth();loadDeals();if(S.tab==='api')loadApi();if(S.tab==='ctl')loadCtl()}},6000);
 setInterval(()=>{if(!document.hidden&&S.tab==='watch'&&!document.activeElement.matches('input'))loadWatch()},30000);
 </script></body></html>
 '''
@@ -294,6 +349,7 @@ def make_handler(store: Store):
                     rows.append({"asin": r["asin"], "title": r["title"], "category": r["category"], "image": r["image"], "price": price,
                                  "mrp": r["mrp"] or r["list_mrp"], "lowest": r["lowest"], "target": r["target_price"],
                                  "upfront": best["amount"], "how": best.get("how", ""), "in_stock": bool(r["in_stock"]),
+                                 "prev": r["prev_price"], "link": _T.link_for(r["asin"]),
                                  "prio": eff_priority(r), "prio_set": bool(r["priority"]), "checked": r["last_checked"], "nocost": f"up to {nc} months" if nc else ""})
                 return self._json({"total": total, "rows": rows, "cats": store.cat_counts()})
             if path == "/api/categories":
@@ -320,15 +376,21 @@ def make_handler(store: Store):
                 up = max(1.0, time.time() - STATE["started"])
                 n = max(1, STATE["checks"])
                 recent = [x for x in STATE["recent"] if x[0] >= time.time() - 300]
-                return self._json({"paused": STATE["paused"], "by_cat": by, "reasons": STATE["reasons"], "by_ep": STATE["by_ep"],
+                return self._json({"paused": STATE["paused"], "tag": _T.AFFILIATE_TAG or "", "by_cat": by, "reasons": STATE["reasons"], "by_ep": STATE["by_ep"],
                                    "rate5m": round(len(recent) / 300, 2), "cap": STATE.get("rps", MAX_RPS), "refused5m": sum(x[1] for x in recent), "discover": STATE["discover"],
                                    "m": {"products": sum(by.values()), "deals": store.alert_count(), "checks": STATE["checks"], "rps": round(STATE["checks"] / up, 2),
                                          "latency": int(STATE["lat_ms"] / n), "uptime": int(up), "blocked": STATE["blocked"], "errors": STATE["errors"],
                                          "success": round(STATE["ok"] / n * 100, 1) if STATE["checks"] else 100},
                                    "cfg": {"concurrency": CONCURRENCY, "pass_sleep": int(PASS_SLEEP), "prio": " / ".join(f"{PRIO_SECONDS[p] / 60:g}m" for p in ("P0", "P1", "P2", "P3")), "emi_interval": int(EMI_INTERVAL / 60),
-                                           "telegram": bool(BOT_TOKEN and CHAT_ID), "proxy": bool(PROXY), "discover": False, "cats": "",
+                                           "telegram": bool(BOT_TOKEN and CHAT_ID), "proxy": bool(_T.PROXY or (_T.ENGINE and _T.ENGINE.pool)), "discover": False, "cats": "",
                                            "target_only": TARGET_ONLY,
                                            "sessions": ((lambda pl: f"{sum(1 for e in pl.entries if e.sess_ok)} of {len(pl.entries)} IPs hold a session" + (" (strict: every request carries one)" if SESSION_STRICT else ""))(STATE["pool"]) if SESSION_MODE and STATE.get("pool") else "off")}})
+            if path == "/api/control":
+                eng = _T.ENGINE
+                return self._json({"proxy": eng.proxy_info() if eng else {}, "proxy_check": STATE.get("proxy_check"),
+                                   "tag": _T.AFFILIATE_TAG or "", "sample": _T.link_for("B0XXXXXXXX".replace("XXXXXXXX", "ASIN123"))})
+            if path == "/api/creators":
+                return self._json(_T.ENGINE.creators_info() if _T.ENGINE else {"hybrid": False, "accounts": [], "probes": [], "counters": {}, "rate60": 0})
             body = PAGE.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -338,6 +400,31 @@ def make_handler(store: Store):
 
         def do_POST(self):
             d = self._body()
+            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe"):
+                if self.headers.get("X-Radar") != "1":      # a plain cross-site form cannot set this header
+                    return self._json({"error": "forbidden"}, 403)
+                eng = _T.ENGINE
+                if eng is None or getattr(eng, "loop", None) is None:
+                    return self._json({"error": "engine is still starting, try again in a few seconds"}, 503)
+
+                def call(coro, t=90):
+                    return asyncio.run_coroutine_threadsafe(coro, eng.loop).result(timeout=t)
+                try:
+                    if self.path == "/api/proxy":
+                        if not eng.proxy_info()["configured"]:
+                            return self._json({"error": "no proxy configured (PROXY_URL or proxies.txt)"})
+                        return self._json(call(eng.set_proxy(bool(d.get("on"))), 20))
+                    if self.path == "/api/proxy_check":
+                        return self._json(call(eng.proxy_check(int(d.get("n") or 6)), 120))
+                    if self.path == "/api/tag":
+                        return self._json({"ok": True, "tag": _T.set_tag(str(d.get("tag", "")).strip())})
+                    if self.path == "/api/hybrid":
+                        return self._json({"ok": True, "on": eng.hybrid_set(bool(d.get("on")))})
+                    return self._json(call(eng.api_probe(int(d.get("account") or 1)), 120))
+                except ValueError as e:
+                    return self._json({"ok": False, "error": str(e)})
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"error": f"{type(e).__name__}: {_redact(str(e))[:200]}"})
             if self.path == "/api/products":
                 asins = extract_asins(str(d.get("items", "")))
                 n = sum(store.add(a, d.get("target"), d.get("priority")) for a in asins)
