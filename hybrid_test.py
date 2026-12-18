@@ -127,8 +127,11 @@ def parse_items(resp: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             price = float(amt) if amt is not None else None
             mamt = ci_get(best, "price", "savingBasis", "money", "amount")
             mrp = float(mamt) if mamt is not None else None
-        out[asin] = {"title": title, "price": price, "mrp": mrp,
-                     "available": ci_get(best, "availability", "type") if best else None,
+        av_type = ci_get(best, "availability", "type") if best else None
+        av_max = ci_get(best, "availability", "maxOrderQuantity") if best else None
+        # no offer listing at all = nobody sells it right now; otherwise trust the availability type the API sends
+        in_stock = bool(best) and price is not None and not any(w in str(av_type or "").upper() for w in ("OUT", "UNAVAIL"))
+        out[asin] = {"title": title, "price": price, "mrp": mrp, "av_type": av_type, "av_max": av_max, "in_stock": in_stock,
                      "deal": bool(ci_get(best, "dealDetails")) if best else False}
     return out
 
@@ -177,7 +180,8 @@ async def part_api(asins: List[str], client: Optional[CreatorsClient] = None) ->
         if not g:
             print(f"  {a}  NOT RETURNED")
             continue
-        print(f"  {a}  price {money(g['price']):>10}  mrp {money(g['mrp']):>10}  {('deal ' if g['deal'] else '')}{(g['title'] or '')[:60]}")
+        stock = ("IN STOCK" if g["in_stock"] else "NO OFFER / out of stock") + (f" ({g['av_type']}, max {g['av_max']})" if g["av_type"] else "")
+        print(f"  {a}  price {money(g['price']):>10}  mrp {money(g['mrp']):>10}  {stock}  {('deal ' if g['deal'] else '')}{(g['title'] or '')[:50]}")
     ok = sum(1 for g in got.values() if g["price"] is not None)
     print(("PASS" if ok else "FAIL") + f" - {ok} of {len(asins)} products came back with a price")
     return got
@@ -199,7 +203,10 @@ async def part_offers(asins: List[str], bank: str, api: Dict[str, Dict[str, Any]
                 continue
             aod = T.parse_aod(r.text)
             if not aod.get("listing_id"):
-                print(f"  {a}  no buy-box offer (out of stock?) - price on page: {money(aod.get('price'))}")
+                g = api.get(a)
+                says = "" if not g else ("  | API says: " + ("IN STOCK (page and API DISAGREE)" if g["in_stock"] else "no offer / out of stock (agrees)"))
+                print(f"  {a}  no buy-box offer on the page (out of stock?) - price on page: {money(aod.get('price'))}{says}")
+                good += 1 if g and not g["in_stock"] else 0
                 continue
             r2 = await eng.fetch_offers(a, aod["listing_id"])
             why2 = T.block_reason(r2.status_code, r2.text)
@@ -218,7 +225,10 @@ async def part_offers(asins: List[str], bank: str, api: Dict[str, Dict[str, Any]
         page_price = aod.get("price")
         api_price = (api.get(a) or {}).get("price")
         cmp_txt = ""
-        if api_price is not None and page_price is not None:
+        g = api.get(a)
+        if g and not g["in_stock"]:
+            cmp_txt = "  | STOCK DIFFERS: API says out of stock, page has an offer"
+        elif api_price is not None and page_price is not None:
             cmp_txt = "  | API price == page price" if abs(api_price - page_price) < 1 else f"  | PRICE DIFFERS: API {money(api_price)} vs page {money(page_price)}"
         print(f"  {a}  page price {money(page_price)}{cmp_txt}")
         print("      " + ("; ".join(hits) if hits else f"no {bank} offer on this product") + f"   (all banks: {len(cards['full'])} instant/cashback, {len(cards['emi'])} EMI rows)")
