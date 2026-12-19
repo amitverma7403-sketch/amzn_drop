@@ -160,7 +160,7 @@ async function proxyCheck(){const b=$('pxChk');b.disabled=true;b.classList.add('
 async function saveTag(){const v=$('tagIn').value.trim();const r=await post('/api/tag',{tag:v});if(r.ok){toast('Tag saved for all links: '+r.tag);loadCtl();loadDeals();if(S.tab==='watch')loadWatch()}else toast(r.error||'Not saved',1)}
 /* ---------- Creators API: usage + how to see that the limit grew ---------- */
 async function loadApi(){try{S.api=await (await fetch('/api/creators')).json()}catch(e){}if(S.tab==='api')renderApi()}
-function renderApi(){const a=S.api;if(!a){$('v-api').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
+function renderApi(){const a=S.api;if(document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#v-api')&&document.activeElement.matches('input,select'))return;if(!a){$('v-api').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
  const k=a.counters||{},skipped=(k.api_same||0)+(k.api_oos||0),byAcc={};(a.probes||[]).forEach(p=>{(byAcc[p.account]=byAcc[p.account]||[]).push(p)});
  const last=n=>{const L=byAcc[n]||[];return L[L.length-1]},first=n=>(byAcc[n]||[])[0];
  const verdict=n=>{const L=byAcc[n]||[];if(!L.length)return '<span class="mut">not measured</span>';const l=L[L.length-1],pr=L.length>1?L[L.length-2]:null;
@@ -171,18 +171,24 @@ function renderApi(){const a=S.api;if(!a){$('v-api').innerHTML='<div class="card
  const accs=(a.accounts||[]).map(x=>{const cap=(last(x.n)?last(x.n).tpd_est:8640)||8640,pct=Math.min(100,Math.round(x.calls_today/cap*100));
   return `<tr><td class="b">#${x.n}</td><td class="mono xs">${esc(x.tag)}</td><td><div class="b">${x.calls_today.toLocaleString('en-IN')} <span class="mut">of ~${cap.toLocaleString('en-IN')} today</span></div><div style="height:4px;border-radius:3px;background:var(--bg2);margin-top:5px"><div style="height:4px;border-radius:3px;width:${pct}%;background:var(--${pct>85?'bad':pct>60?'warn':'ok'})"></div></div></td>
    <td>${x.r429_today?`<span class="tag bad">${x.r429_today} today</span>`:'<span class="tag ok">none</span>'}</td><td>${x.resting_s?`<span class="tag warn">resting ${x.resting_s}s</span>`:'<span class="tag ok">ready</span>'}</td><td>${verdict(x.n)}</td>
-   <td><button class="btn sm" onclick="probeApi(${x.n})" id="pb${x.n}">Measure limit</button></td></tr>`}).join('');
+   <td><div class="row"><button class="btn sm" onclick="probeApi(${x.n})" id="pb${x.n}">Measure limit</button><button class="btn sm" onclick="rmAcc(${x.n})">Remove</button></div></td></tr>`}).join('');
+ const used=new Set((a.accounts||[]).map(x=>x.n)),free=[];for(let i=1;i<=10;i++)if(!used.has(i))free.push(i);
+ const addForm=`<div class="card pad" style="margin-bottom:14px"><h2>Add or change an account</h2><div class="sm mut" style="margin-bottom:10px">Up to 10 accounts. Each one adds about one call a second (10 more products), so 2 accounts check twice as fast, 10 accounts ten times. Saved in <span class="mono">.env</span>; the secret is never shown again.</div>
+  <div class="row" style="flex-wrap:wrap;gap:8px"><select id="acN" class="field" style="width:110px">${[1,2,3,4,5,6,7,8,9,10].map(i=>`<option value="${i}" ${i===free[0]?'selected':''}>Account ${i}${used.has(i)?' (replace)':''}</option>`).join('')}</select>
+  <input id="acId" class="field grow" style="min-width:200px" placeholder="Credential ID" autocomplete="off"><input id="acSec" class="field grow" style="min-width:200px" type="password" placeholder="Credential secret" autocomplete="new-password"><input id="acTag" class="field" style="width:150px" placeholder="tag-21" maxlength="40"><input id="acVer" class="field" style="width:70px" placeholder="3.2" maxlength="5"><button class="btn pri" onclick="saveAcc()">Save account</button></div></div>`;
  const hist=(a.probes||[]).slice().reverse().slice(0,12).map(p=>`<tr><td>${new Date(p.at*1000).toLocaleString([],{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</td><td>#${p.account} <span class="mono xs mut">${esc(p.tag||'')}</span></td><td class="b">${p.tps} req/s</td><td class="mono mut">${(p.tpd_est||0).toLocaleString('en-IN')} / day</td><td class="mut xs">${(p.steps||[]).map(s=>s.per_second+'/s: '+Object.entries(s.codes).map(([c,n])=>n+'×'+c).join(' ')).join(' · ')}</td></tr>`).join('');
  $('v-api').innerHTML=`<div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">
   <div class="stat"><div class="l">Hybrid mode</div><div class="v"><button class="sw ${a.hybrid?'on':''}" onclick="toggleHybrid(${!a.hybrid})" aria-label="Hybrid mode"></button></div><div class="s">${a.hybrid?'API checks price + stock first':'off: every product opens its page'}</div></div>
   <div class="stat"><div class="l">API calls (this run)</div><div class="v">${(k.api_calls||0).toLocaleString('en-IN')}</div><div class="s">${a.rate60} calls/s in the last minute</div></div>
   <div class="stat"><div class="l">Page requests saved</div><div class="v" style="color:var(--ok)">${skipped.toLocaleString('en-IN')}</div><div class="s">${(k.api_same||0)} price unchanged · ${(k.api_oos||0)} out of stock</div></div>
   <div class="stat"><div class="l">Sent on to page check</div><div class="v">${(k.api_full||0).toLocaleString('en-IN')}</div><div class="s">${(k.api_err||0)} API errors${a.last_error?' · '+esc(a.last_error.slice(0,70)):''}</div></div></div>
- <div class="card" style="margin-bottom:14px"><div class="pad"><h2>Accounts and the limit Amazon gives each</h2><div class="sm mut">Press <b>Measure limit</b>: it sends 1, 2, 3 … requests per second for two seconds each and stops at the first “429 too many requests”. The highest clean rate is your real limit today. Run it again after a few days and the table says <span class="tag ok">Increased</span> when Amazon has raised it.</div></div>
+ ${addForm}<div class="card" style="margin-bottom:14px"><div class="pad"><h2>Accounts and the limit Amazon gives each</h2><div class="sm mut">Press <b>Measure limit</b>: it sends 1, 2, 3 … requests per second for two seconds each and stops at the first “429 too many requests”. The highest clean rate is your real limit today. Run it again after a few days and the table says <span class="tag ok">Increased</span> when Amazon has raised it.</div></div>
   <div class="tw"><table><thead><tr><th>Account</th><th>Tag</th><th>Calls today</th><th>429 errors</th><th>State</th><th>Measured limit</th><th></th></tr></thead><tbody>${accs||'<tr><td colspan="7"><div class="empty">No account in .env yet (CREATORS_1_ID, CREATORS_1_SECRET, CREATORS_1_TAG).</div></td></tr>'}</tbody></table></div></div>
  <div class="g2"><div class="card pad"><h2>How Amazon sets the limit</h2><div class="kvl">${kvr('Start','1 request/s · 8,640 a day (first 30 days)')}${kvr('Growth','more with the sales your API links bring')}${kvr('Maximum','10 requests/s')}${kvr('One request','up to 10 products')}${kvr('Too fast','429 error')}</div>
    <div class="sm mut" style="margin-top:10px">Check the sales Amazon credits to the API in <b>Associates Central → Reports → Link Type Performance</b>. The limit is recalculated daily from the last 30 days of shipped revenue, so it moves slowly: measure here once a week.</div></div>
   <div class="card"><div class="pad" style="padding-bottom:6px"><h2>Measurements</h2></div><div class="tw"><table><thead><tr><th>When</th><th>Account</th><th>Limit</th><th>Daily</th><th>Steps</th></tr></thead><tbody>${hist||'<tr><td colspan="5"><div class="empty">Nothing measured yet.</div></td></tr>'}</tbody></table></div></div></div>`}
+async function saveAcc(){const r=await post('/api/creators_account',{n:+$('acN').value,id:$('acId').value,secret:$('acSec').value,tag:$('acTag').value,version:$('acVer').value});if(r.ok){toast('Account saved - '+r.accounts+' in use');$('acId').value=$('acSec').value='';document.activeElement.blur();loadApi()}else toast(r.error||'Not saved',1)}
+async function rmAcc(n){if(!confirm('Remove account '+n+'? Its lines in .env are cleared.'))return;const r=await post('/api/creators_account',{n,id:'',secret:'',tag:''});if(r.ok){toast('Account '+n+' removed');loadApi()}else toast(r.error||'Failed',1)}
 async function toggleHybrid(on){const r=await post('/api/hybrid',{on});if(r.error){toast(r.error,1);return}toast('Hybrid mode '+(on?'ON':'OFF'));loadApi()}
 async function probeApi(n){const b=$('pb'+n);if(b){b.disabled=true;b.textContent='Measuring… (up to 40 s)'}try{const r=await post('/api/creators_probe',{account:n});if(r.error)toast(r.error,1);else toast('Limit measured: '+r.tps+' requests/second')}catch(e){toast('Measurement failed',1)}loadApi()}
 
@@ -400,7 +406,7 @@ def make_handler(store: Store):
 
         def do_POST(self):
             d = self._body()
-            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe"):
+            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account"):
                 if self.headers.get("X-Radar") != "1":      # a plain cross-site form cannot set this header
                     return self._json({"error": "forbidden"}, 403)
                 eng = _T.ENGINE
@@ -418,6 +424,9 @@ def make_handler(store: Store):
                         return self._json(call(eng.proxy_check(int(d.get("n") or 6)), 120))
                     if self.path == "/api/tag":
                         return self._json({"ok": True, "tag": _T.set_tag(str(d.get("tag", "")).strip())})
+                    if self.path == "/api/creators_account":
+                        return self._json(eng.creators_account_set(int(d.get("n") or 0), str(d.get("id", "")), str(d.get("secret", "")),
+                                                                   str(d.get("tag", "")), str(d.get("version", ""))))
                     if self.path == "/api/hybrid":
                         return self._json({"ok": True, "on": eng.hybrid_set(bool(d.get("on")))})
                     return self._json(call(eng.api_probe(int(d.get("account") or 1)), 120))

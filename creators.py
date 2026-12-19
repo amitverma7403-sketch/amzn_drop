@@ -31,7 +31,7 @@ DEFAULT_TOKEN_URL = {"3.1": "https://api.amazon.com/auth/o2/token",
                      "3.3": "https://api.amazon.co.jp/auth/o2/token"}
 RESOURCES = ["itemInfo.title", "offersV2.listings.price", "offersV2.listings.availability",
              "offersV2.listings.isBuyBoxWinner", "offersV2.listings.dealDetails"]
-MAX_ACCOUNTS = 5
+MAX_ACCOUNTS = 10
 
 
 def ci_get(d: Any, *path: str) -> Any:
@@ -107,11 +107,22 @@ class CreatorsClient:
     def __init__(self, transport: Optional[httpx.AsyncBaseTransport] = None):
         self.http = httpx.AsyncClient(timeout=30, transport=transport)
         self.accounts = load_accounts()
-        self.min_gap = env_f("CREATORS_MIN_GAP", 1.05)
+        self.min_gap = env_f("CREATORS_MIN_GAP", 1.2)
         self.last_account: Optional[Account] = None
         self._rr = 0
         self._lock = asyncio.Lock()
         self._recent: "collections.deque[float]" = collections.deque(maxlen=5000)
+
+    def reload(self) -> int:
+        """Re-read CREATORS_1..10_* from the environment (after the dashboard changed .env). Unchanged accounts keep their token and counters."""
+        old = {a.n: a for a in self.accounts}
+        merged = []
+        for a in load_accounts():
+            o = old.get(a.n)
+            same = o is not None and (o.cid, o.secret, o.tag, o.version, o.token_url, o.marketplace) == (a.cid, a.secret, a.tag, a.version, a.token_url, a.marketplace)
+            merged.append(o if same else a)
+        self.accounts = merged
+        return len(merged)
 
     def _count(self, a: Account, code: int) -> None:
         a.calls += 1
@@ -133,7 +144,7 @@ class CreatorsClient:
 
     def stats(self) -> List[Dict[str, Any]]:
         now = time.time()
-        return [{"n": a.n, "tag": a.tag, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
+        return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
                  "r429_today": a.r429_today if a.day == time.strftime("%Y-%m-%d") else 0, "resting_s": max(0, int(a.rest_until - now)), "fails": a.fails} for a in self.accounts]
 
     async def probe(self, a: Account, asin: str, max_tps: int = 10, seconds: int = 2) -> Dict[str, Any]:

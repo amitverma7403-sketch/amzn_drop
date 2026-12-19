@@ -44,6 +44,7 @@ AFFILIATE_TAG = env("AMAZON_TAG")          # optional: ?tag=yourtag-21
 CONCURRENCY = int(env_f("CONCURRENCY", 12))
 MAX_RPS = env_f("MAX_REQUESTS_PER_SECOND", 2.0)             # hard cap on ALL Amazon requests (product + EMI + offers)
 PASS_SLEEP = env_f("PASS_SLEEP_SECONDS", 60)
+PASS_GAP = env_f("PASS_GAP_SECONDS", 0.2)      # pause between one finished pass and the next
 HYBRID = env("HYBRID_MODE", "off").lower() in ("on", "1", "yes", "true")   # on: Creators API (10 products per call) checks price + stock first; the page is opened only when something changed
 EMI_INTERVAL = env_f("EMI_INTERVAL_MINUTES", 180) * 60              # EMI + offers popups are re-read at most this often when the price is unchanged
 MIN_OFFER_UP_INR = env_f("MIN_OFFER_UP_INR", 500)         # an existing offer must grow by at least this to alert
@@ -1359,6 +1360,32 @@ class Engine:
         return HYBRID
 
     # ------------------------------------------------------------------ Creators API (hybrid)
+    def creators_account_set(self, n: int, cid: str, secret: str, tag: str, version: str = "") -> Dict[str, Any]:
+        """Add / change / remove (all three empty) Creators API account n from the dashboard. Saved in .env, used from the next call."""
+        import creators as CR
+        if not 1 <= n <= CR.MAX_ACCOUNTS:
+            raise ValueError(f"account number must be 1 to {CR.MAX_ACCOUNTS}")
+        cid, secret, tag, version = cid.strip(), secret.strip(), tag.strip(), version.strip()
+        if cid or secret or tag:
+            if not (cid and secret and tag):
+                raise ValueError("fill Credential ID, Secret and Tag (or leave all three empty to remove the account)")
+            if any(CR._placeholder(x) for x in (cid, secret, tag)) or re.search(r"\s", cid + secret + tag):
+                raise ValueError("these look like placeholders or contain spaces - paste the real values")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{3,40}", tag):
+                raise ValueError("a tag looks like teamamit-21")
+            if version and not re.fullmatch(r"\d+(\.\d+)?", version):
+                raise ValueError("version looks like 3.2")
+        env_set(f"CREATORS_{n}_ID", cid)
+        env_set(f"CREATORS_{n}_SECRET", secret)
+        env_set(f"CREATORS_{n}_TAG", tag)
+        if cid and version:
+            env_set(f"CREATORS_{n}_VERSION", version)
+        k = self._creators().reload()
+        self._api_off_until = 0.0
+        self._api_fail = 0
+        log(f"[control] Creators API account {n} {'saved (' + tag + ')' if cid else 'removed'} from the dashboard - {k} account(s) in use, about {k} call(s)/s")
+        return {"ok": True, "accounts": k}
+
     def _api_accounts(self) -> int:
         try:
             return len(self._creators().accounts)
@@ -1704,6 +1731,7 @@ class Engine:
             if STATE["paused"]:
                 await asyncio.sleep(2)
                 continue
+            await asyncio.sleep(PASS_GAP)
             window = SIMPLE_BATCH
             if SIMPLE and HYBRID and time.time() >= self._api_off_until:
                 # the API prices 10 products per call and every account may make ~1 call a second, so one pass looks at
