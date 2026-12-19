@@ -142,6 +142,41 @@ class CreatorsClient:
             a.r429_today += 1
         self._recent.append(time.time())
 
+    def daily_cap(self) -> float:
+        """Calls per day we allow ourselves (Amazon: 8,640 a day per account at the start; raise CREATORS_DAILY_CAP when Amazon raised yours). 95% of it."""
+        live = sum(1 for _ in self.accounts)
+        return live * env_f("CREATORS_DAILY_CAP", 8640) * 0.95
+
+    def used_today(self) -> int:
+        today = time.strftime("%Y-%m-%d")
+        return sum(a.calls_today for a in self.accounts if a.day == today)
+
+    def budget_wait(self) -> float:
+        """0 if we are within today's budget, else the seconds until the day has 'caught up' with what was used. The budget is spread over the
+        whole day (plus a small reserve for bursts) so the quota is not gone by noon."""
+        cap = self.daily_cap()
+        if cap <= 0:
+            return 0.0
+        t = time.localtime()
+        elapsed = t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec
+        allowed = cap * elapsed / 86400 + min(500.0, cap * 0.05)
+        used = self.used_today()
+        return 0.0 if used < allowed else (used - allowed) / cap * 86400 + 1
+
+    def save_state(self) -> Dict[str, Any]:
+        today = time.strftime("%Y-%m-%d")
+        return {"day": today, "calls": {str(a.n): a.calls_today for a in self.accounts if a.day == today}}
+
+    def load_state(self, st: Dict[str, Any]) -> None:
+        """After a restart the day's counters continue instead of starting from 0."""
+        today = time.strftime("%Y-%m-%d")
+        if not st or st.get("day") != today:
+            return
+        for a in self.accounts:
+            n = int((st.get("calls") or {}).get(str(a.n), 0))
+            if n > a.calls_today or a.day != today:
+                a.day, a.calls_today = today, n
+
     def rate60(self) -> float:
         """API calls per second over the last minute (what this program really used)."""
         now = time.time()
@@ -149,7 +184,7 @@ class CreatorsClient:
 
     def stats(self) -> List[Dict[str, Any]]:
         now = time.time()
-        return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
+        return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "cap": int(env_f("CREATORS_DAILY_CAP", 8640)), "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
                  "r429_today": a.r429_today if a.day == time.strftime("%Y-%m-%d") else 0, "resting_s": max(0, int(a.rest_until - now)), "fails": a.fails} for a in self.accounts]
 
     async def probe(self, a: Account, asin: str, max_tps: int = 10, seconds: int = 2) -> Dict[str, Any]:

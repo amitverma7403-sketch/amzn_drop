@@ -994,6 +994,8 @@ class Engine:
         self.creators: Any = None            # creators.CreatorsClient, created on first use (HYBRID_MODE)
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._api_off_until = 0.0
+        self._fill_since = 0.0
+        self._pace_log = 0.0
         self._api_fail = 0
         self._screen_fail = 0
         self._screen_off_until = 0.0
@@ -1488,6 +1490,10 @@ class Engine:
         if self.creators is None:
             import creators as CR
             self.creators = CR.CreatorsClient(self._mock)
+            try:
+                self.creators.load_state(json.loads(self.store.kv_get("creators_day") or "{}"))
+            except Exception:  # noqa: BLE001
+                pass
         return self.creators
 
     async def api_screen(self, rows: List[sqlite3.Row]) -> List[sqlite3.Row]:
@@ -1498,6 +1504,16 @@ class Engine:
             return rows
         import creators as CR
         cli = self._creators()
+        w = cli.budget_wait() if cli.accounts else 0.0
+        if w > 0:       # today's API quota is being used faster than the day passes: wait, the products stay due and are taken later (P0 first)
+            STATE["api_paced"] = int(w)
+            if time.time() - self._pace_log >= 300:
+                self._pace_log = time.time()
+                log(f"[api] daily budget: {cli.used_today()} of ~{int(cli.daily_cap())} calls used today - pacing, next calls in ~{int(w)} s. "
+                    f"Longer check intervals or more accounts give more room (Priority tab shows the need)")
+            await asyncio.sleep(min(w, 5.0))
+            return []
+        STATE["api_paced"] = 0
         if not cli.accounts:
             log("[api] HYBRID_MODE=on but no CREATORS_1_ID / _SECRET / _TAG in .env - using page checks only")
             self._api_off_until = time.time() + 3600
@@ -1554,6 +1570,10 @@ class Engine:
         groups = [rows[i:i + 10] for i in range(0, len(rows), 10)]
         await asyncio.gather(*(one(g) for g in groups))
         d = {k: STATE.get(k, 0) - c0[k] for k in c0}
+        try:
+            self.store.kv_set("creators_day", json.dumps(cli.save_state()))
+        except Exception:  # noqa: BLE001
+            pass
         log(f"[api] {len(rows)} products in {d['api_calls']} API call(s): {len(done)} need no page request "
             f"({d['api_same']} price unchanged, {d['api_oos']} out of stock) | {len(rows) - len(done)} go on to the page check")
         return [r for r in rows if r["asin"] not in done]
@@ -1580,11 +1600,12 @@ class Engine:
     def creators_info(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"hybrid": HYBRID, "accounts": [], "probes": json.loads(self.store.kv_get("creators_probe") or "[]"),
                                "counters": {k: STATE.get(k, 0) for k in ("api_calls", "api_same", "api_oos", "api_full", "api_err", "api_unknown")},
-                               "last_error": STATE.get("api_last_error", ""), "rate60": 0.0}
+                               "last_error": STATE.get("api_last_error", ""), "rate60": 0.0, "paced": STATE.get("api_paced", 0), "used": 0, "cap_day": 0}
         try:
             cli = self._creators()
             out["accounts"] = cli.stats()
             out["rate60"] = cli.rate60()
+            out["used"], out["cap_day"] = cli.used_today(), int(cli.daily_cap())
         except Exception as e:  # noqa: BLE001
             out["last_error"] = f"{type(e).__name__}: {e}"
         return out
@@ -1836,6 +1857,18 @@ class Engine:
             else:
                 rows = self.store.due()[:(window if SIMPLE else BATCH_SIZE)]
             n_due = len(rows)
+            if HYBRID and rows and time.time() >= self._api_off_until and self._api_accounts() > 0:
+                # an API call carries 10 products: send full calls only (the lowest-priority rest waits for the next pass); fewer than 10
+                # due products wait up to API_FILL_WAIT seconds for company so no quota is spent on a call with 1-2 products
+                if len(rows) >= 10:
+                    rows = rows[:len(rows) - len(rows) % 10]
+                    self._fill_since = 0.0
+                else:
+                    self._fill_since = self._fill_since or time.time()
+                    if time.time() - self._fill_since < env_f("API_FILL_WAIT_SECONDS", 20):
+                        await asyncio.sleep(1)
+                        continue
+                    self._fill_since = 0.0
             rows = await self.api_screen(rows)
             if SIMPLE and len(rows) > SIMPLE_BATCH:
                 rows = rows[:SIMPLE_BATCH]          # the rest stays due and is picked up by the next pass

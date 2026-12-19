@@ -168,7 +168,7 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
   if(l.error)return `<span class="tag bad">${esc(String(l.error).slice(0,60))}</span>`;
   if(!pr)return base+' <span class="tag">first measurement</span>';
   return base+(l.tps>pr.tps?` <span class="tag ok">Increased from ${pr.tps}</span>`:l.tps<pr.tps?` <span class="tag bad">Dropped from ${pr.tps}</span>`:' <span class="tag">same as before</span>')};
- const accs=(a.accounts||[]).map(x=>{const cap=(last(x.n)?last(x.n).tpd_est:8640)||8640,pct=Math.min(100,Math.round(x.calls_today/cap*100));
+ const accs=(a.accounts||[]).map(x=>{const cap=x.cap||8640,pct=Math.min(100,Math.round(x.calls_today/cap*100));
   return `<tr><td class="b">#${x.n}</td><td class="mono xs">${esc(x.tag)}</td><td><div class="b">${x.calls_today.toLocaleString('en-IN')} <span class="mut">of ~${cap.toLocaleString('en-IN')} today</span></div><div style="height:4px;border-radius:3px;background:var(--bg2);margin-top:5px"><div style="height:4px;border-radius:3px;width:${pct}%;background:var(--${pct>85?'bad':pct>60?'warn':'ok'})"></div></div></td>
    <td>${x.r429_today?`<span class="tag bad">${x.r429_today} today</span>`:'<span class="tag ok">none</span>'}</td><td>${x.resting_s?`<span class="tag warn">resting ${x.resting_s}s</span>`:'<span class="tag ok">ready</span>'}</td><td>${verdict(x.n)}</td>
    <td><div class="row"><button class="btn sm" onclick="probeApi(${x.n})" id="pb${x.n}">Measure limit</button><button class="btn sm" onclick="rmAcc(${x.n})">Remove</button></div></td></tr>`}).join('');
@@ -179,7 +179,7 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
  const hist=(a.probes||[]).slice().reverse().slice(0,12).map(p=>`<tr><td>${new Date(p.at*1000).toLocaleString([],{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</td><td>#${p.account} <span class="mono xs mut">${esc(p.tag||'')}</span></td><td class="b">${p.tps} req/s</td><td class="mono mut">${(p.tpd_est||0).toLocaleString('en-IN')} / day</td><td class="mut xs">${(p.steps||[]).map(s=>s.per_second+'/s: '+Object.entries(s.codes).map(([c,n])=>n+'×'+c).join(' ')).join(' · ')}</td></tr>`).join('');
  $('v-api').innerHTML=`<div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">
   <div class="stat"><div class="l">Hybrid mode</div><div class="v"><button class="sw ${a.hybrid?'on':''}" onclick="toggleHybrid(${!a.hybrid})" aria-label="Hybrid mode"></button></div><div class="s">${a.hybrid?'API checks price + stock first':'off: every product opens its page'}</div></div>
-  <div class="stat"><div class="l">API calls (this run)</div><div class="v">${(k.api_calls||0).toLocaleString('en-IN')}</div><div class="s">${a.rate60} calls/s in the last minute</div></div>
+  <div class="stat"><div class="l">API calls today</div><div class="v">${(a.used||0).toLocaleString('en-IN')}</div><div class="s">of ~${(a.cap_day||0).toLocaleString('en-IN')} allowed · ${a.rate60} calls/s now${a.paced?' · <b style="color:var(--warn)">pacing '+a.paced+' s</b>':''}</div></div>
   <div class="stat"><div class="l">Page requests saved</div><div class="v" style="color:var(--ok)">${skipped.toLocaleString('en-IN')}</div><div class="s">${(k.api_same||0)} price unchanged · ${(k.api_oos||0)} out of stock</div></div>
   <div class="stat"><div class="l">Sent on to page check</div><div class="v">${(k.api_full||0).toLocaleString('en-IN')}</div><div class="s">${(k.api_err||0)} API errors${a.last_error?' · '+esc(a.last_error.slice(0,70)):''}</div></div></div>
  ${addForm}<div class="card" style="margin-bottom:14px"><div class="pad"><h2>Accounts and the limit Amazon gives each</h2><div class="sm mut">Press <b>Measure limit</b>: it sends 1, 2, 3 … requests per second for two seconds each and stops at the first “429 too many requests”. The highest clean rate is your real limit today. Run it again after a few days and the table says <span class="tag ok">Increased</span> when Amazon has raised it.</div></div>
@@ -204,6 +204,7 @@ function renderPrio(){const p=S.prio;if(document.activeElement&&document.activeE
   ${(p.errors||[]).length?`<div class="sm" style="color:var(--bad);margin-top:6px">${p.errors.map(esc).join('<br>')}</div>`:''}
   <div class="row" style="margin-top:10px"><button class="btn pri" onclick="savePrio()">Save rules</button><button class="btn" onclick="$('prText').value=S.prio.default;toast('Defaults loaded - press Save')">Load defaults</button></div></div>
  <div class="card pad"><h2>What each rule matches now</h2><div class="tw"><table><thead><tr><th>Tier</th><th>Pattern</th><th>Products</th></tr></thead><tbody>${(p.rules||[]).map(r=>`<tr><td><span class="tag">${r.tier}</span></td><td class="mono xs">${esc(r.pattern)}</td><td class="b">${r.count}${r.sample?`<div class="xs mut" style="font-weight:400;max-width:260px">${esc(r.sample)}</div>`:''}</td></tr>`).join('')||'<tr><td colspan="3"><div class="empty">No rules.</div></td></tr>'}</tbody></table></div>
+  <div class="sm" style="margin:12px 0 0;padding:10px;border:1px solid var(--line);border-radius:var(--r-sm)"><b>API quota</b> · at these intervals the tracker needs about <b>${p.budget.need.toLocaleString('en-IN')}</b> API calls a day; ${p.budget.accounts} account(s) allow about <b>${p.budget.have.toLocaleString('en-IN')}</b>. ${p.budget.need>p.budget.have?'<span style="color:var(--bad)">Too many: the tracker will slow down to fit, lowest priority last. Make the P0/P1 intervals longer or add accounts.</span>':'<span style="color:var(--ok)">Fits.</span>'}</div>
   <div class="sm mut" style="margin:12px 0 8px">Every night at <b>${esc(p.force_at)}</b> all ${esc((p.force_tiers||[]).join(' + '))} products are re-checked in full (price, stock, EMI, offers), whatever the API says. Last night's run: <b>${esc(p.force_last||'not yet')}</b>.</div>
   <button class="btn" id="fcBtn" onclick="forceNow()">${ic('refresh')}Recheck ${esc((p.force_tiers||[]).join(' + '))} now</button></div></div>`}
 async function savePrio(){const r=await post('/api/priority_rules',{text:$('prText').value});if(r.ok){toast(r.errors&&r.errors.length?'Saved, but a line was skipped':'Rules saved');document.activeElement.blur();loadPrio();loadHealth()}else toast(r.error||'Not saved',1)}
@@ -418,7 +419,11 @@ def make_handler(store: Store):
                     hit = [t for t in titles if t not in taken and rx.search(t)]
                     taken.update(hit)
                     out.append({"tier": tier, "pattern": pat, "count": len(hit), "sample": hit[0][:90] if hit else ""})
-                return self._json({"text": text, "default": _T.DEFAULT_RULES, "errors": errors, "rules": out, "tiers": store.prio_summary(),
+                ps = store.prio_summary()
+                need = sum(ps[k]["total"] * 86400 / max(30.0, _T.PRIO_SECONDS[k]) / 10 for k in ps)      # API calls a day if every product is checked on its interval
+                n_acc = (len(_T.ENGINE.creators.accounts) if _T.ENGINE and _T.ENGINE.creators else 0) or 1
+                budget = {"need": int(need), "have": int(n_acc * float(_T.env("CREATORS_DAILY_CAP", "8640")) * 0.95), "accounts": n_acc}
+                return self._json({"budget": budget, "text": text, "default": _T.DEFAULT_RULES, "errors": errors, "rules": out, "tiers": store.prio_summary(),
                                    "every": {k: v for k, v in _T.PRIO_SECONDS.items()}, "force_at": _T.FORCE_RECHECK_AT,
                                    "force_tiers": list(_T.FORCE_TIERS), "force_last": store.kv_get("force_last") or ""})
             if path == "/api/control":
