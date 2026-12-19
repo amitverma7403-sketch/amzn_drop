@@ -25,7 +25,7 @@ if __name__ == "__main__":      # lets dashboard.py do `import tracker` and get 
 
 # --------------------------------------------------------------------------- config
 from common import (_load_env, env, env_f, env_set, log, log_exception, IST, HERE, LOG_FILE)
-from categories import (CAT_DEFS, CATEGORIES, CATEGORY_NAMES, BANDS, BRANDS, GENERIC_BANDS, GROUPS, JUNK, guess_category, prompts_for)
+from categories import (CAT_DEFS, CATEGORIES, CATEGORY_NAMES, BANDS, BRANDS, GENERIC_BANDS, GROUPS, JUNK, FOR_DEVICE, guess_category, prompts_for)
 
 BASE = "https://www.amazon.in"
 DB_PATH = env("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "amazon.db"))
@@ -684,6 +684,14 @@ class Store:
             if kw.get("bot_token") is not None:
                 self.db.execute("UPDATE cat_settings SET bot_token=? WHERE category=?", (str(kw["bot_token"]).strip(), cat))
             self.db.commit()
+
+    def junk_rows(self, cat: str = "ALL") -> List[sqlite3.Row]:
+        """Products the crawler added on its own (source 'auto') that the current filters would not accept (accessories, spares, too cheap).
+        Products you added yourself are never touched."""
+        with self.lock:
+            rows = self.db.execute("SELECT asin,title,category,COALESCE(price,list_price) AS p FROM products WHERE source='auto'" +
+                                   ("" if cat == "ALL" else " AND category=?"), () if cat == "ALL" else (cat,)).fetchall()
+        return [r for r in rows if r["category"] in CAT_DEFS and not keep_item(r["category"], {"asin": r["asin"], "title": r["title"] or "", "price": r["p"], "mrp": None})]
 
     def cat_counts(self) -> Dict[str, int]:
         out: Dict[str, int] = {}
@@ -2179,6 +2187,10 @@ def keep_item(cat: Optional[str], it: Dict[str, Any]) -> bool:
         return True
     d = CAT_DEFS[cat]
     if it["price"] is not None and it["price"] < d["min_price"]:
+        return False
+    if it["price"] is None and d["min_price"] >= 1000:
+        return False                                  # an expensive device with no price is nearly always a spare part / listing noise
+    if d["junk"] and FOR_DEVICE.search(t):
         return False
     if d["junk"] and JUNK.search(t) and not re.search(r"\bwith\b.*\b(case|cover|charger)\b", t, re.I):
         return False

@@ -283,7 +283,7 @@ function renderWatch(){const w=S.w,d=w.data,dsc=(S.health&&S.health.discover)||{
  if(!$('wshell')){$('v-watch').innerHTML=`<div id="wshell">
   <div class="card pad bar" style="margin-bottom:14px"><input id="newAsin" class="field grow" placeholder="Paste Amazon URL or ASIN (several allowed, one per line or space separated)"><input id="newTgt" class="field" type="number" placeholder="Target ₹" style="width:120px"><select id="newPrio" class="field" style="width:150px"><option value="">Priority: auto</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select><button class="btn pri" onclick="addP()">Add product</button><span id="addMsg" class="sm" style="color:var(--ok)"></span></div>
   <div class="card pad" style="margin-bottom:14px"><div class="bar" style="margin-bottom:8px"><b>Crawl Amazon</b><input id="crawlQ" list="crawlList" class="field grow" placeholder="Category (mobiles, daily_essentials …) or any word (shoes)"><datalist id="crawlList"></datalist>
-   <button class="btn pri" id="crawlGo" onclick="disc($('crawlQ').value)">Crawl</button><button class="btn" id="crawlAll" onclick="if(confirm('Crawl EVERY category? This sends many search requests and can take hours.'))disc('all')">Crawl all</button><button class="btn bad hide" id="crawlStop" onclick="post('/api/discover_stop');toast('Stopping…')">Stop</button></div>
+   <button class="btn pri" id="crawlGo" onclick="disc($('crawlQ').value)">Crawl</button><button class="btn" id="crawlAll" onclick="if(confirm('Crawl EVERY category? This sends many search requests and can take hours.'))disc('all')">Crawl all</button><button class="btn" id="junkBtn" onclick="junk()" title="Remove accessories, spares and wrong items the crawler added">Clean junk</button><button class="btn bad hide" id="crawlStop" onclick="post('/api/discover_stop');toast('Stopping…')">Stop</button></div>
    <div class="sm mut">Uses the Amazon Creators API search (10 products per call, no page blocking) when an API account is set; otherwise search pages. Runs only when you click — never automatically. Categories and their search prompts live in <span class="mono">categories.py</span>. If Amazon blocks search pages: <span class="mono">python tracker.py discover --from-file page.har</span></div><div class="sm b" id="crawlStatus" style="margin-top:6px"></div></div>
   <div class="tiles" id="wtiles"></div>
   <div class="bar" style="margin-bottom:10px"><input id="qIn" name="wl_search_${Date.now()}" type="search" autocomplete="off" autocorrect="off" spellcheck="false" class="field grow" style="max-width:420px" placeholder="Search name, brand or ASIN" oninput="wSearch(this.value)" value="${esc(w.q)}"><span class="grow"></span><span class="sm mut" id="wcount"></span></div>
@@ -312,6 +312,10 @@ function renderWatch(){const w=S.w,d=w.data,dsc=(S.health&&S.health.discover)||{
  setHTML('wbody',rows);wBulkUI();
  const tot=d?d.total:0,pages=Math.max(1,Math.ceil(tot/PS));
  setHTML('wpg',`<span>${tot.toLocaleString('en-IN')} products · page ${w.page} of ${pages}${w.loading?' · loading…':''}</span><div class="row"><button class="btn sm" ${w.page<=1?'disabled':''} onclick="S.w.page--;loadWatch()">‹ Prev</button><button class="btn sm" ${w.page>=pages?'disabled':''} onclick="S.w.page++;loadWatch()">Next ›</button></div>`)}
+async function junk(){const cat=S.w.cat||'ALL';const r=await (await fetch('/api/junk?cat='+encodeURIComponent(cat))).json();
+ if(!r.n){toast('No junk found'+(cat==='ALL'?'':' in this category'));return}
+ if(!confirm('Remove '+r.n+' crawler-added items that look like accessories / spares / wrong items'+(cat==='ALL'?'':' from '+(CAT[cat]||cat))+'?\n\nExamples:\n'+r.sample.map(x=>'• '+x.title).join('\n')+'\n\nProducts you added yourself are never touched.'))return;
+ const d=await post('/api/junk_remove',{cat});toast(d.ok?d.n+' removed':'Failed',!d.ok);loadWatch()}
 function wPick(a,on){const s=S.w.sel;on?s.add(a):s.delete(a);renderWatch()}
 function wAll(on){const s=S.w.sel;((S.w.data||{}).rows||[]).forEach(p=>on?s.add(p.asin):s.delete(p.asin));renderWatch()}
 function wBulkUI(){const n=S.w.sel.size,b=$('wbulk');if(!b)return;b.className='bulk'+(n?'':' hide');
@@ -404,6 +408,11 @@ def make_handler(store: Store):
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path == "/api/junk":
+                from urllib.parse import parse_qs
+                cat = (parse_qs(self.path.partition("?")[2]).get("cat", ["ALL"])[0] or "ALL")
+                rows = store.junk_rows(cat)
+                return self._json({"n": len(rows), "sample": [{"asin": r["asin"], "title": (r["title"] or "")[:90], "price": r["p"]} for r in rows[:6]]})
             if path == "/api/products":
                 from urllib.parse import parse_qs
                 qs = parse_qs(self.path.partition("?")[2])
@@ -611,6 +620,11 @@ def make_handler(store: Store):
                 if text and not STATE["discover"]["running"]:
                     STATE["discover_now"] = text.lower() if (text.lower() == "all" or text.lower() in CAT_DEFS) else "kw:" + text
                 return self._json({"ok": True})
+            if self.path == "/api/junk_remove":
+                if self.headers.get("X-Radar") != "1":
+                    return self._json({"error": "forbidden"}, 403)
+                rows = store.junk_rows(str(d.get("cat") or "ALL"))
+                return self._json({"ok": True, "n": store.bulk([r["asin"] for r in rows], "remove")})
             if self.path == "/api/discover_stop":
                 STATE["discover"]["stop"] = True
                 return self._json({"ok": True})

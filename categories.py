@@ -181,7 +181,11 @@ GROUPS = ["Electronics", "Daily essentials", "Beauty & Health", "Home & Kitchen"
 
 JUNK = re.compile(r"\b(case|cover|charger|charging|cable|protector|tempered|glass|stand|holder|adapter|screen guard|skin|pouch|sleeve|"
                   r"bag|backpack|stylus|remote|mount|bracket|wall mount|refurbished|renewed|used|pre-owned|spare|replacement|"
-                  r"cleaning|stickers?|strap|band for|compatible with|keyboard cover|power bank|sim tray|battery for)\b", re.I)
+                  r"cleaning|stickers?|strap|band for|compatible with|keyboard cover|power bank|sim tray|battery for|bettary|batteries|back ?panel|housing|bumper|tpu|"
+                  r"flash charg\w*|fast charg\w*|data cable|ring light|tripod|gimbal|selfie stick)\b", re.I)
+# "<something> for <phone brand>" = an accessory made for a phone / laptop (battery, back panel, charger, case ...), never the device itself
+FOR_DEVICE = re.compile(r"\b(for|fits|fit for|suitable for|replacement for|compatible with)\s+(the\s+|new\s+|all\s+)?(apple|iphone|ipad|macbook|samsung|galaxy|vivo|iqoo|oppo|realme|oneplus|one plus|redmi|xiaomi|mi|poco|"
+                        r"moto|motorola|nokia|honor|infinix|tecno|itel|lava|nothing|google|pixel|huawei|lenovo|asus|hp|dell|acer)\b", re.I)
 
 
 def guess_category(title: str) -> Optional[str]:
