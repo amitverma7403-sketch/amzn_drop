@@ -49,7 +49,14 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .stat{border:1px solid var(--line);background:var(--card);border-radius:var(--r);padding:14px 16px}.stat .l{color:var(--mut);font-size:12px}.stat .v{font-size:24px;font-weight:650;letter-spacing:-.02em;margin-top:4px}.stat .s{color:var(--mut);font-size:12px;margin-top:2px}
 .card{border:1px solid var(--line);background:var(--card);border-radius:var(--r)}.pad{padding:16px}
 .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
-.field{background:var(--field);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 11px;min-width:0}select.field{height:34px;padding-top:0;padding-bottom:0}.seg{height:34px;align-items:center}.seg button{height:28px;padding-top:0;padding-bottom:0}
+.field{background:var(--field);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 11px;min-width:0}select.field{height:34px;padding-top:0;padding-bottom:0}.seg{min-height:34px;align-items:center}.seg button{min-height:28px;padding-top:0;padding-bottom:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}.chips button{border:1px solid var(--line);background:var(--bg2);color:var(--mut);padding:5px 12px;border-radius:99px;font-size:12.5px;font-weight:500;white-space:nowrap}.chips button:hover{color:var(--text);border-color:var(--mut)}.chips button.on{background:var(--acc);color:var(--accfg);border-color:var(--acc)}.chips button i{font-style:normal;opacity:.65;margin-left:4px;font-variant-numeric:tabular-nums}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}.tile{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--tc,var(--line));border-radius:var(--r);padding:10px 14px;text-align:left;color:var(--text);cursor:pointer}.tile:hover{background:var(--hover)}.tile.on{box-shadow:0 0 0 1px var(--tc,var(--acc));background:var(--hover)}.tile b{font-size:22px;display:block;font-variant-numeric:tabular-nums;line-height:1.2}.tile span{font-size:12px;color:var(--mut)}
+.t0{--tc:var(--bad)}.t1{--tc:var(--warn)}.t2{--tc:var(--blue)}.t3{--tc:var(--mut)}
+select.tsel{font-weight:700;width:98px;padding:5px 6px;border-color:var(--tc,var(--line));color:var(--tc,var(--text))}
+.bulk{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;margin-bottom:12px;background:var(--card);border:1px solid var(--acc);border-radius:var(--r);box-shadow:0 6px 24px #0004}.bulk.hide{display:none}
+.cbx{width:16px;height:16px;accent-color:var(--acc);cursor:pointer}.cat{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:99px;background:var(--bg2);border:1px solid var(--line);color:var(--mut);margin-left:6px;vertical-align:1px}
+tr.sel{background:color-mix(in oklab,var(--acc) 9%,transparent)}
 .field:focus{outline:2px solid color-mix(in oklab,var(--acc) 45%,transparent);border-color:var(--acc)}
 .field::placeholder{color:var(--mut);opacity:.8}.grow{flex:1;min-width:200px}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--r-sm);padding:2px;background:var(--bg2);flex-wrap:wrap;gap:2px}
@@ -115,7 +122,7 @@ const IC={deals:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',watch:'<path d="M3 6h18
  refresh:'<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',play:'<path d="M7 4v16l13-8z"/>',pause:'<path d="M8 4v16M16 4v16"/>',bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/>',vol:'<path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6"/>',mute:'<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>',
  ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24">${IC[n]||''}</svg>`;
-const CAT={};let S={tab:'deals',health:null,deals:[],cats:null,dcat:'ALL',bank:'ALL',sort:'NEWEST',w:{page:1,cat:'ALL',q:'',data:null,loading:false},sound:localStorage.getItem('ar_sound')!=='false',seen:new Set(),sig:{}};
+const CAT={};let S={tab:'deals',health:null,deals:[],cats:null,dcat:'ALL',bank:'ALL',sort:'NEWEST',w:{page:1,cat:'ALL',q:'',tier:'',sel:new Set(),data:null,loading:false},sound:localStorage.getItem('ar_sound')!=='false',seen:new Set(),sig:{}};
 const post=(u,b,m='POST')=>fetch(u,{method:m,headers:{'Content-Type':'application/json','X-Radar':'1'},body:JSON.stringify(b||{})}).then(r=>r.json());
 let tt;function toast(m,err){const t=$('toast');t.textContent=m;t.className='toast show'+(err?' err':'');clearTimeout(tt);tt=setTimeout(()=>t.className='toast',2400)}
 function setHTML(id,html){const e=$(id);if(e&&S.sig[id]!==html){e.innerHTML=html;S.sig[id]=html}}   /* only touches the DOM when something changed */
@@ -138,7 +145,7 @@ function stats(){const h=S.health||{m:{}},m=h.m||{},by=h.by_cat||{};const top=Ob
 const hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 const kvr=(a,b)=>`<div><span class="mut">${a}</span><span class="b">${b}</span></div>`;
 const ago=t=>{if(!t)return '—';const s=Math.max(0,Date.now()/1000-t);return s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago'};
-async function loadCtl(){try{S.ctl=await (await fetch('/api/control')).json()}catch(e){}if(S.tab==='ctl')renderCtl()}
+async function loadCtl(){try{S.ctl=await (await fetch('/api/control')).json();S.adm=await (await fetch('/api/admin_bot')).json()}catch(e){}if(S.tab==='ctl')renderCtl()}
 function renderCtl(){const c=S.ctl;if(!c){$('v-ctl').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
  if(document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#v-ctl')&&document.activeElement.matches('input'))return;   /* never rebuild while typing */
  const p=c.proxy||{},pc=c.proxy_check;let chk='<div class="sm mut">Not checked since the program started. The check opens the exit IP page and sends 6 normal product calls (no retries) so you see the real blocking.</div>';
@@ -157,7 +164,12 @@ function renderCtl(){const c=S.ctl;if(!c){$('v-ctl').innerHTML='<div class="card
    <div class="sm mut" style="margin-bottom:10px">One tag in every product link: Telegram alerts, the Copy button and Open links here. Change it once and it applies to everything from now on, whichever Creators API account fetched the data.</div>
    <div class="row"><input id="tagIn" class="field grow" value="${esc(c.tag||'')}" placeholder="yourtag-21" maxlength="40"><button class="btn pri" onclick="saveTag()">Save tag for all</button></div>
    <div class="kvl" style="margin-top:12px">${kvr('Link now',`<a class="mono xs" target="_blank" rel="noreferrer" href="${esc(c.sample)}">${esc(c.sample)}</a>`)}${kvr('Saved in','.env → AMAZON_TAG')}</div>
-   <div class="sm mut" style="margin-top:10px">Links already sent to Telegram keep the tag they had. Amazon only credits sales to the tag in the link, so check it twice.</div></div></div>`}
+   <div class="sm mut" style="margin-top:10px">Links already sent to Telegram keep the tag they had. Amazon only credits sales to the tag in the link, so check it twice.</div></div></div>
+ <div class="card pad" style="margin-top:14px"><div class="row sb"><h2 style="margin:0">Telegram admin bot</h2><span class="tag ${(S.adm||{}).has_token&&(S.adm||{}).chat_ids?'ok':'warn'}">${(S.adm||{}).has_token&&(S.adm||{}).chat_ids?'configured':'not set'}</span></div>
+  <div class="sm mut" style="margin:8px 0 12px">A bot that sends you the report (check limit left, API errors, Amazon errors, new-offer / old / all products) and answers <span class="mono">/report /logs /errors /restart /stop /startservice</span> with buttons. Make the bot with @BotFather, send it <span class="mono">/start</span> once, and use your own Telegram user id (from @userinfobot). It runs as its own service (<span class="mono">amzn-admin</span>) so it can restart the tracker, and it reads these settings again every 30 seconds.</div>
+  <div class="row" style="flex-wrap:wrap;gap:8px"><input id="admTok" class="field grow" style="min-width:260px" type="password" autocomplete="new-password" placeholder="${(S.adm||{}).has_token?'•••• '+S.adm.token_tail+' (saved) - paste to replace':'Bot token  123456789:AAH...'}"><input id="admId" class="field" style="width:190px" value="${esc((S.adm||{}).chat_ids||'')}" placeholder="Admin id(s)"><input id="admEvery" class="field" style="width:90px" type="number" min="0" value="${(S.adm||{}).every==null?60:S.adm.every}" title="minutes between reports, 0 = off"><span class="sm mut">min between reports</span><button class="btn pri" onclick="saveAdm()">Save</button><button class="btn" onclick="testAdm()">Send test message</button></div></div>`}
+async function saveAdm(){const r=await post('/api/admin_bot',{token:$('admTok').value,chat_ids:$('admId').value,every:$('admEvery').value});if(r.ok){toast('Admin bot settings saved');$('admTok').value='';document.activeElement.blur();loadCtl()}else toast(r.error||'Not saved',1)}
+async function testAdm(){const r=await post('/api/admin_bot_test',{});toast(r.ok?'Test message sent - check Telegram':(r.error||'Failed'),!r.ok)}
 async function toggleProxy(on){if(!on&&!confirm('Switch the proxy OFF? Requests will leave from the server IP and Amazon will probably block them.'))return;const r=await post('/api/proxy',{on});if(r.error){toast(r.error,1);return}toast('Proxy '+(on?'ON':'OFF'));loadCtl();loadHealth()}
 async function saveProxyUrl(){const v=$('pxUrl').value.trim();if(!v&&!confirm('Remove the proxy address?'))return;const r=await post('/api/proxy_url',{url:v});if(r.error){toast(r.error,1);return}$('pxUrl').value='';document.activeElement.blur();toast(v?'Proxy saved and in use - checking it now':'Proxy removed');await loadCtl();if(v)proxyCheck()}
 async function proxyCheck(){const b=$('pxChk');b.disabled=true;b.classList.add('spin');toast('Checking… about 15 seconds');try{const r=await post('/api/proxy_check',{n:6});if(r.error)toast(r.error,1);else toast('Proxy check done')}catch(e){toast('Check failed',1)}b.disabled=false;b.classList.remove('spin');loadCtl()}
@@ -264,34 +276,50 @@ function copyLink(a){navigator.clipboard.writeText(lk(a));toast('Link copied')}
 /* ---------- watchlist (server-side paging: only 50 rows are ever fetched) ---------- */
 const PS=50;let wT=null,wReq=0;
 function loadWatch(keepFocus){const w=S.w;w.loading=true;renderWatch();const id=++wReq;
- fetch(`/api/products?page=${w.page}&size=${PS}&cat=${encodeURIComponent(w.cat)}&q=${encodeURIComponent(w.q)}`).then(r=>r.json()).then(d=>{if(id!==wReq)return;w.data=d;w.loading=false;renderWatch()}).catch(()=>{w.loading=false;renderWatch()})}
-function wSet(k,v){S.w[k]=v;S.w.page=1;loadWatch()}
-function wSearch(v){S.w.q=v;S.w.page=1;clearTimeout(wT);wT=setTimeout(loadWatch,260)}
+ fetch(`/api/products?page=${w.page}&size=${PS}&cat=${encodeURIComponent(w.cat)}&q=${encodeURIComponent(w.q)}&tier=${w.tier}`).then(r=>r.json()).then(d=>{if(id!==wReq)return;w.data=d;w.loading=false;renderWatch()}).catch(()=>{w.loading=false;renderWatch()})}
+function wSet(k,v){S.w[k]=v;S.w.page=1;S.w.sel.clear();loadWatch()}
+function wSearch(v){S.w.q=v;S.w.page=1;S.w.sel.clear();clearTimeout(wT);wT=setTimeout(loadWatch,260)}
 function renderWatch(){const w=S.w,d=w.data,dsc=(S.health&&S.health.discover)||{};
  if(!$('wshell')){$('v-watch').innerHTML=`<div id="wshell">
-  <div class="card pad bar" style="margin-bottom:14px"><input id="newAsin" class="field grow" placeholder="Paste Amazon URL or ASIN (several allowed, one per line or space separated)"><input id="newTgt" class="field" type="number" placeholder="Target ₹" style="width:120px"><select id="newPrio" class="field" style="width:120px"><option value="">Priority: auto</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select><button class="btn pri" onclick="addP()">Add product</button><span id="addMsg" class="sm" style="color:var(--ok)"></span></div>
+  <div class="card pad bar" style="margin-bottom:14px"><input id="newAsin" class="field grow" placeholder="Paste Amazon URL or ASIN (several allowed, one per line or space separated)"><input id="newTgt" class="field" type="number" placeholder="Target ₹" style="width:120px"><select id="newPrio" class="field" style="width:150px"><option value="">Priority: auto</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select><button class="btn pri" onclick="addP()">Add product</button><span id="addMsg" class="sm" style="color:var(--ok)"></span></div>
   <div class="card pad" style="margin-bottom:14px"><div class="bar" style="margin-bottom:8px"><b>Crawl Amazon</b><input id="crawlQ" list="crawlList" class="field grow" placeholder="Category (mobiles, daily_essentials …) or any word (shoes)"><datalist id="crawlList"></datalist>
    <button class="btn pri" id="crawlGo" onclick="disc($('crawlQ').value)">Crawl</button><button class="btn" id="crawlAll" onclick="if(confirm('Crawl EVERY category? This sends many search requests and can take hours.'))disc('all')">Crawl all</button><button class="btn bad hide" id="crawlStop" onclick="post('/api/discover_stop');toast('Stopping…')">Stop</button></div>
    <div class="sm mut">Runs only when you click — never automatically. Categories and their search prompts live in <span class="mono">categories.py</span>. If Amazon blocks search pages: <span class="mono">python tracker.py discover --from-file page.har</span></div><div class="sm b" id="crawlStatus" style="margin-top:6px"></div></div>
-  <div class="bar"><div class="seg" id="wchips"></div><span class="grow"></span><div class="row" style="position:relative"><input id="qIn" class="field" style="width:300px" placeholder="Search name, brand or ASIN" oninput="wSearch(this.value)" value="${esc(w.q)}"></div></div>
-  <div class="card"><div class="tw"><table><thead><tr><th>Product</th><th>Selling</th><th>Last price</th><th>Blocked on card</th><th>Lowest</th><th>Target ₹</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="wbody"></tbody></table></div><div class="pg" id="wpg"></div></div></div>`}
+  <div class="tiles" id="wtiles"></div>
+  <div class="bar" style="margin-bottom:10px"><input id="qIn" name="wl_search_${Date.now()}" type="search" autocomplete="off" autocorrect="off" spellcheck="false" class="field grow" style="max-width:420px" placeholder="Search name, brand or ASIN" oninput="wSearch(this.value)" value="${esc(w.q)}"><span class="grow"></span><span class="sm mut" id="wcount"></span></div>
+  <div class="chips" id="wchips"></div>
+  <div class="bulk hide" id="wbulk"></div>
+  <div class="card"><div class="tw"><table><thead><tr><th style="width:34px"><input type="checkbox" class="cbx" id="wall" title="Select this page" onchange="wAll(this.checked)"></th><th>Product</th><th>Selling</th><th>Last price</th><th>Blocked on card</th><th>Lowest</th><th>Target ₹</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="wbody"></tbody></table></div><div class="pg" id="wpg"></div></div></div>`}
  crawlUI();
  setHTML('crawlList',(S.cats||[]).filter(c=>c.key!=='other').map(c=>`<option value="${c.key}">${esc(c.name)}</option>`).join(''));
  const chips=d?d.cats:{};const total=Object.values(chips).reduce((a,b)=>a+b,0);
- setHTML('wchips',pill(w.cat==='ALL','All ('+total.toLocaleString('en-IN')+')',"wSet('cat','ALL')")+Object.keys(chips).sort((a,b)=>chips[b]-chips[a]).map(c=>pill(w.cat===c,esc(CAT[c]||c)+' ('+chips[c]+')',`wSet('cat','${c}')`)).join(''));
+ const ch=(on,l,n,js)=>`<button class="${on?'on':''}" onclick="${js}">${l}<i>${n}</i></button>`;
+ setHTML('wchips',ch(w.cat==='ALL','All',total.toLocaleString('en-IN'),"wSet('cat','ALL')")+Object.keys(chips).sort((a,b)=>chips[b]-chips[a]).map(c=>ch(w.cat===c,esc(CAT[c]||c),chips[c].toLocaleString('en-IN'),`wSet('cat','${c}')`)).join(''));
+ const tr=(d&&d.tiers)||{},TN={P0:'Every minute',P1:'Every 5 min',P2:'Every 15 min',P3:'Hourly'};
+ setHTML('wtiles',`<button class="tile ${w.tier===''?'on':''}" onclick="wSet('tier','')"><b>${total.toLocaleString('en-IN')}</b><span>All products</span></button>`+['P0','P1','P2','P3'].map((t,i)=>{const v=tr[t]||{total:0,waiting:0};return `<button class="tile t${i} ${w.tier===t?'on':''}" onclick="wSet('tier','${w.tier===t?'':t}')"><b>${v.total.toLocaleString('en-IN')}</b><span>${t} · ${TN[t]}${v.waiting?' · '+v.waiting+' waiting':''}</span></button>`}).join(''));
+ setHTML('wcount',d?(w.tier||w.cat!=='ALL'||w.q?'Filtered: ':'')+d.total.toLocaleString('en-IN')+' shown':'');
  let rows='';
  if(!d||(w.loading&&!d.rows.length)){rows=Array.from({length:8},()=>`<tr><td><div class="row"><div class="sk" style="width:40px;height:40px"></div><div class="sk" style="width:260px"></div></div></td><td><div class="sk" style="width:60px"></div></td><td><div class="sk" style="width:70px"></div></td><td><div class="sk" style="width:60px"></div></td><td><div class="sk" style="width:70px"></div></td><td><div class="sk" style="width:60px"></div></td><td></td></tr>`).join('')}
- else if(!d.rows.length)rows=`<tr><td colspan="9"><div class="empty">No products match. Add an ASIN above, or use Crawl.</div></td></tr>`;
+ else if(!d.rows.length)rows=`<tr><td colspan="10"><div class="empty">No products match. Add an ASIN above, or use Crawl.</div></td></tr>`;
  else rows=d.rows.map(p=>{const hit=p.target&&p.upfront&&p.upfront<=p.target*1.02;
-  return `<tr><td><div class="row">${p.image?`<img class="thumb" loading="lazy" src="${esc(p.image)}">`:'<div class="thumb ph"></div>'}<div style="min-width:0"><a class="clamp" target="_blank" href="${lk(p.asin)}">${esc(p.title||p.asin)}</a><div class="mono xs mut">${p.asin} · ${esc(CAT[p.category]||p.category||'unsorted')}</div></div></div></td>
+  const sl=w.sel.has(p.asin);
+  return `<tr class="${sl?'sel':''}"><td><input type="checkbox" class="cbx" ${sl?'checked':''} onchange="wPick('${p.asin}',this.checked)"></td><td><div class="row">${p.image?`<img class="thumb" loading="lazy" src="${esc(p.image)}">`:'<div class="thumb ph"></div>'}<div style="min-width:0"><a class="clamp" target="_blank" href="${lk(p.asin)}">${esc(p.title||p.asin)}</a><div class="mono xs mut">${p.asin}<span class="cat">${esc(CAT[p.category]||p.category||'unsorted')}</span></div></div></div></td>
   <td><div class="b">${inr(p.price)}</div>${p.mrp?`<s class="xs mut">${inr(p.mrp)}</s>`:''}</td><td>${p.prev?`<div>${inr(p.prev)}</div><div class="xs" style="color:var(--${p.price<p.prev?'ok':'bad'})">${p.price<p.prev?'▼ dropped ':'▲ rose '}${inr(Math.abs(p.price-p.prev))}</div>`:'<span class="mut">—</span>'}</td><td><div class="b" style="color:var(--ok)">${inr(p.upfront)}</div>${p.how?`<div class="xs mut" style="max-width:190px">${esc(p.how)}</div>`:''}</td><td>${inr(p.lowest)}</td>
   <td><input class="field" type="number" style="width:105px;padding:5px 8px;${hit?'border-color:var(--ok)':''}" value="${p.target||''}" placeholder="none" onchange="setT('${p.asin}',this.value)"></td>
-  <td><select class="field" style="width:78px;padding:5px 6px" onchange="setP('${p.asin}',this.value)">${['P0','P1','P2','P3'].map(x=>`<option value="${x}" ${p.prio===x?'selected':''}>${x}${p.prio===x&&!p.prio_set?' · auto':''}</option>`).join('')}</select></td>
+  <td><select class="field tsel t${(p.prio||'P1').slice(1)}" onchange="setP('${p.asin}',this.value);this.className='field tsel t'+this.value.slice(1)">${['P0','P1','P2','P3'].map(x=>`<option value="${x}" ${p.prio===x?'selected':''}>${x}${p.prio===x&&!p.prio_set?' · auto':''}</option>`).join('')}</select></td>
   <td>${p.in_stock?'<span class="tag ok">In stock</span>':(p.checked?'<span class="tag bad">Out of stock</span>':'<span class="tag">Pending</span>')}${p.nocost?`<div class="xs mut" style="margin-top:4px">No Cost EMI ${esc(p.nocost)}</div>`:''}</td>
   <td style="white-space:nowrap"><button class="btn sm ic" title="Price history" onclick="hist('${p.asin}')">${ic('chart')}</button> <button class="btn sm ic" title="Check now" onclick="chk('${p.asin}')">${ic('refresh')}</button> <button class="btn sm ic bad" title="Remove" onclick="delP('${p.asin}')">${ic('trash')}</button></td></tr>`}).join('');
- setHTML('wbody',rows);
+ setHTML('wbody',rows);wBulkUI();
  const tot=d?d.total:0,pages=Math.max(1,Math.ceil(tot/PS));
  setHTML('wpg',`<span>${tot.toLocaleString('en-IN')} products · page ${w.page} of ${pages}${w.loading?' · loading…':''}</span><div class="row"><button class="btn sm" ${w.page<=1?'disabled':''} onclick="S.w.page--;loadWatch()">‹ Prev</button><button class="btn sm" ${w.page>=pages?'disabled':''} onclick="S.w.page++;loadWatch()">Next ›</button></div>`)}
+function wPick(a,on){const s=S.w.sel;on?s.add(a):s.delete(a);renderWatch()}
+function wAll(on){const s=S.w.sel;((S.w.data||{}).rows||[]).forEach(p=>on?s.add(p.asin):s.delete(p.asin));renderWatch()}
+function wBulkUI(){const n=S.w.sel.size,b=$('wbulk');if(!b)return;b.className='bulk'+(n?'':' hide');
+ const rows=((S.w.data||{}).rows||[]);const all=$('wall');if(all){all.checked=n>0&&rows.length>0&&rows.every(p=>S.w.sel.has(p.asin))}
+ if(!n){b.innerHTML='';return}
+ if(b.contains(document.activeElement)&&document.activeElement.tagName==='INPUT'){$('wbn').textContent=n+' selected';return}
+ b.innerHTML=`<b id="wbn">${n} selected</b><span class="sm mut">Move to</span>`+['P0','P1','P2','P3'].map((t,i)=>`<button class="btn sm" style="border-color:var(--${['bad','warn','blue','mut'][i]})" onclick="wBulk('priority','${t}')">${t}</button>`).join('')+`<button class="btn sm" onclick="wBulk('priority','')">Auto</button><span class="sm mut" style="margin-left:6px">Target ₹</span><input id="wbt" class="field" type="number" style="width:100px;padding:5px 8px" placeholder="price"><button class="btn sm" onclick="wBulk('target',$('wbt').value)">Set</button><span class="grow"></span><button class="btn sm" onclick="wBulk('check')">Re-check now</button><button class="btn sm bad" onclick="if(confirm('Remove '+S.w.sel.size+' products and their price history?'))wBulk('remove')">Remove</button><button class="btn sm" onclick="S.w.sel.clear();renderWatch()">Clear</button>`}
+async function wBulk(action,value){const asins=[...S.w.sel];if(!asins.length)return;const r=await post('/api/bulk',{asins,action,value});if(r.ok){toast(({priority:'Moved '+r.n+' to '+(value||'Auto'),target:'Target set on '+r.n,check:r.n+' queued for re-check',remove:r.n+' removed'})[action]);if(action!=='priority'&&action!=='target'||false){}S.w.sel.clear();loadWatch()}else toast(r.error||'Failed',1)}
 function crawlUI(){const dsc=(S.health&&S.health.discover)||{};const r=!!dsc.running;
  if($('crawlGo')){$('crawlGo').disabled=r;$('crawlAll').disabled=r;$('crawlStop').classList.toggle('hide',!r);const e=$('crawlStatus');if(e){const t=(dsc.last||'')+(dsc.new_total?' · '+dsc.new_total+' new this session':'');if(e.textContent!==t)e.textContent=t;e.style.color=r?'var(--warn)':'var(--ok)'}}}
 async function addP(){const v=$('newAsin').value,t=$('newTgt').value;if(!v.trim())return;const r=await post('/api/products',{items:v,target:t?Number(t):null,priority:$('newPrio').value||null});$('addMsg').textContent='added '+r.added;$('newAsin').value='';loadWatch()}
@@ -381,8 +409,9 @@ def make_handler(store: Store):
                 qs = parse_qs(self.path.partition("?")[2])
                 g = lambda k, d="": (qs.get(k) or [d])[0]  # noqa: E731
                 size = max(1, min(200, int(g("size", "50") or 50)))
+                tier = g("tier").upper()
                 page = max(1, int(g("page", "1") or 1))
-                total, found = store.list_page(g("cat", "ALL"), g("q").strip(), size, (page - 1) * size)
+                total, found = store.list_page(g("cat", "ALL"), g("q").strip(), size, (page - 1) * size, tier)
                 rows = []
                 for r in found:
                     emi = json.loads(r["emi"] or "[]")
@@ -394,7 +423,7 @@ def make_handler(store: Store):
                                  "upfront": best["amount"], "how": best.get("how", ""), "in_stock": bool(r["in_stock"]),
                                  "prev": r["prev_price"], "link": _T.link_for(r["asin"]),
                                  "prio": eff_priority(r), "prio_set": bool(r["priority"]), "checked": r["last_checked"], "nocost": f"up to {nc} months" if nc else ""})
-                return self._json({"total": total, "rows": rows, "cats": store.cat_counts()})
+                return self._json({"total": total, "rows": rows, "cats": store.cat_counts(), "tiers": store.prio_summary()})
             if path == "/api/categories":
                 counts = store.cat_counts()
                 out = []
@@ -428,6 +457,12 @@ def make_handler(store: Store):
                                            "telegram": bool(BOT_TOKEN and CHAT_ID), "proxy": bool(_T.PROXY or (_T.ENGINE and _T.ENGINE.pool)), "discover": False, "cats": "",
                                            "target_only": TARGET_ONLY,
                                            "sessions": ((lambda pl: f"{sum(1 for e in pl.entries if e.sess_ok)} of {len(pl.entries)} IPs hold a session" + (" (strict: every request carries one)" if SESSION_STRICT else ""))(STATE["pool"]) if SESSION_MODE and STATE.get("pool") else "off")}})
+            if path == "/api/report":
+                return self._json(_T.report_data(store))
+            if path == "/api/admin_bot":
+                tok = env("ADMIN_BOT_TOKEN")
+                return self._json({"has_token": bool(tok), "token_tail": tok[-4:] if tok else "", "chat_ids": env("ADMIN_CHAT_ID"),
+                                   "every": int(env_f("REPORT_EVERY_MINUTES", 60)), "service": env("SERVICE_NAME", "amzn-drop")})
             if path == "/api/priority_rules":
                 text = store.kv_get("prio_rules") or _T.DEFAULT_RULES
                 rules, errors = _T.parse_rules(text)
@@ -460,6 +495,36 @@ def make_handler(store: Store):
 
         def do_POST(self):
             d = self._body()
+            if self.path == "/api/bulk":
+                if self.headers.get("X-Radar") != "1":
+                    return self._json({"error": "forbidden"}, 403)
+                try:
+                    return self._json({"ok": True, "n": store.bulk(list(d.get("asins") or []), str(d.get("action", "")), d.get("value"))})
+                except (ValueError, TypeError) as e:
+                    return self._json({"ok": False, "error": str(e)})
+            if self.path in ("/api/admin_bot", "/api/admin_bot_test"):
+                if self.headers.get("X-Radar") != "1":
+                    return self._json({"error": "forbidden"}, 403)
+                if self.path == "/api/admin_bot":
+                    tok, ids, every = str(d.get("token", "")).strip(), str(d.get("chat_ids", "")).strip(), d.get("every")
+                    if tok and not re.fullmatch(r"\d{5,}:[A-Za-z0-9_-]{20,}", tok):
+                        return self._json({"ok": False, "error": "the bot token looks like 123456789:AAH... (from @BotFather)"})
+                    if ids and not re.fullmatch(r"-?\d+(\s*,\s*-?\d+)*", ids):
+                        return self._json({"ok": False, "error": "admin id is a number (or several, separated by commas)"})
+                    if tok:
+                        env_set("ADMIN_BOT_TOKEN", tok)
+                    env_set("ADMIN_CHAT_ID", ids.replace(" ", ""))
+                    if every not in (None, ""):
+                        env_set("REPORT_EVERY_MINUTES", str(max(0, min(1440, int(every)))))
+                    return self._json({"ok": True})
+                tok, ids = env("ADMIN_BOT_TOKEN"), env("ADMIN_CHAT_ID").split(",")[0].strip()
+                if not (tok and ids):
+                    return self._json({"ok": False, "error": "save the bot token and admin id first"})
+                try:
+                    r = httpx.post(f"https://api.telegram.org/bot{tok}/sendMessage", timeout=15, json={"chat_id": ids, "text": "\u2705 Amazon Radar admin bot is connected. Send /start to the bot for the menu."})
+                    return self._json({"ok": r.status_code == 200, "error": "" if r.status_code == 200 else f"Telegram says: {r.json().get('description', r.status_code)}"})
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"ok": False, "error": type(e).__name__})
             if self.path in ("/api/priority_rules", "/api/force_recheck"):
                 if self.headers.get("X-Radar") != "1":
                     return self._json({"error": "forbidden"}, 403)

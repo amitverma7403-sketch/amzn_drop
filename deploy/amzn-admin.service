@@ -1,0 +1,12 @@
+[Unit]
+Description=Amazon Radar admin bot (Telegram)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/root/amzn_drop
+ExecStart=/usr/bin/python3 /root/amzn_drop/admin_bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

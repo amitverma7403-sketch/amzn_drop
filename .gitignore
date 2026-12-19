@@ -26,3 +26,4 @@ venv/
 # raw answers saved by asin_check.py
 raw/
 amazon_old/
+admin_bot_state.json

@@ -135,3 +135,15 @@ Every setting is explained in `.env.example`.
 
 - This reads public product pages for personal price tracking. Keep the request speed low and follow Amazon's terms.
 - Never share your `.env`, your Amazon cookie, or `proxies.txt`.
+
+## Telegram admin bot (report + restart / stop / start / logs)
+
+`admin_bot.py` runs as its own service so it can still answer when the tracker is stopped.
+
+1. Make a bot with @BotFather, send it `/start` once, and get your numeric id from @userinfobot.
+2. Put the token and id in the dashboard (Control room -> Telegram admin bot) or in `.env`: `ADMIN_BOT_TOKEN`, `ADMIN_CHAT_ID`, `REPORT_EVERY_MINUTES` (0 = off).
+3. Install: `cp deploy/amzn-admin.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now amzn-admin`
+
+Commands (also buttons): `/report /quota /logs /errors /pause /resume /proxycheck /status /restart /stop /startservice`.
+Restart and stop ask for a confirmation tap. Only the ids in `ADMIN_CHAT_ID` are answered; log lines are masked (proxy passwords, tokens).
+The report shows the check limit left, API errors, errors opening Amazon, and new-offer / unchanged / ALL product counts.

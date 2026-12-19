@@ -451,6 +451,31 @@ def eff_priority(r: sqlite3.Row) -> str:
     return p
 
 
+def report_data(store: "Store") -> Dict[str, Any]:
+    """Everything the admin bot's report shows, as numbers (the bot formats it). Counters are since the program started; the bot works out the change."""
+    now = time.time()
+    eng = ENGINE
+    ps = store.prio_summary()
+    with store.lock:
+        total = store.db.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+        never = store.db.execute("SELECT COUNT(*) FROM products WHERE last_checked IS NULL OR last_checked=0").fetchone()[0]
+        h1 = store.db.execute("SELECT COUNT(*) FROM products WHERE last_checked>=?", (now - 3600,)).fetchone()[0]
+        h24 = store.db.execute("SELECT COUNT(*) FROM products WHERE last_checked>=?", (now - 86400,)).fetchone()[0]
+        oos = store.db.execute("SELECT COUNT(*) FROM products WHERE in_stock=0 AND last_checked>0").fetchone()[0]
+    ci = eng.creators_info() if eng is not None else {}
+    reasons = sorted(STATE.get("reasons", {}).items(), key=lambda kv: -kv[1])[:5]
+    ft = STATE.get("first_try", 0)
+    return {"now": now, "uptime": int(now - STATE["started"]), "paused": bool(STATE["paused"]), "total": total, "never": never, "checked_1h": h1, "checked_24h": h24, "out_of_stock": oos,
+            "tiers": {k: v for k, v in ps.items()}, "waiting": sum(v["waiting"] for v in ps.values()),
+            "alerts_total": store.alert_count(), "alerts_1h": store.alerts_since(now - 3600), "alerts_24h": store.alerts_since(now - 86400),
+            "api": {"hybrid": HYBRID, "offers": OFFER_CHECK, "quota": ci.get("quota"), "accounts": ci.get("accounts", []), "counters": ci.get("counters", {}),
+                    "last_error": ci.get("last_error", ""), "paced": ci.get("paced", 0)},
+            "amazon": {"blocked": STATE.get("blocked", 0), "errors": STATE.get("errors", 0), "checks": STATE.get("checks", 0), "ok": STATE.get("ok", 0),
+                       "reasons": reasons, "err_kinds": sorted(STATE.get("err_kinds", {}).items(), key=lambda kv: -kv[1])[:3],
+                       "refusal_pct": round(STATE.get("first_refused", 0) / ft * 100, 1) if ft else 0.0},
+            "proxy": {"on": bool(PROXY or (eng and eng.pool)), "check": STATE.get("proxy_check")}}
+
+
 # --------------------------------------------------------------------------- storage
 class Store:
     def __init__(self, path: str):
@@ -526,6 +551,34 @@ class Store:
     def recent_alerts(self, limit: int = 60) -> List[sqlite3.Row]:
         with self.lock:
             return self.db.execute("SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def alerts_since(self, ts: float) -> Tuple[int, int]:
+        """(alerts, distinct products) sent since ts."""
+        with self.lock:
+            r = self.db.execute("SELECT COUNT(*), COUNT(DISTINCT asin) FROM alerts WHERE at>=?", (ts,)).fetchone()
+        return r[0], r[1]
+
+    def bulk(self, asins: List[str], action: str, value: Any = None) -> int:
+        """One action for many products: priority (P0-P3, or '' = automatic), target (price, 0 = none), remove, check (re-check now)."""
+        asins = [a for a in dict.fromkeys(str(x).upper() for x in asins) if re.fullmatch(r"[A-Z0-9]{10}", a)][:2000]
+        if not asins:
+            return 0
+        with self.lock:
+            if action == "priority":
+                p = (str(value or "")).upper()
+                p = p if p in PRIO_SECONDS else None
+                self.db.executemany("UPDATE products SET priority=? WHERE asin=?", [(p, a) for a in asins])
+            elif action == "target":
+                t = float(value or 0)
+                self.db.executemany("UPDATE products SET target_price=? WHERE asin=?", [(t if t > 0 else None, a) for a in asins])
+            elif action == "remove":
+                self.db.executemany("DELETE FROM products WHERE asin=?", [(a,) for a in asins])
+            elif action == "check":
+                self.db.executemany("UPDATE products SET next_check=0, last_checked=0 WHERE asin=?", [(a,) for a in asins])
+            else:
+                raise ValueError("unknown action")
+            self.db.commit()
+        return len(asins)
 
     def alert_count(self) -> int:
         with self.lock:
@@ -636,7 +689,7 @@ class Store:
                 out[k] = out.get(k, 0) + r[1]
         return out
 
-    def list_page(self, cat: str, q: str, limit: int, offset: int) -> tuple:
+    def list_page(self, cat: str, q: str, limit: int, offset: int, tier: str = "") -> tuple:
         """One page of products (filtered in SQL) - the dashboard never loads the whole table."""
         where, args = [], []
         if cat and cat != "ALL":
@@ -649,6 +702,11 @@ class Store:
             where.append("(title LIKE ? OR asin LIKE ?)")
             args += [f"%{q}%", f"%{q.upper()}%"]
         w = (" WHERE " + " AND ".join(where)) if where else ""
+        if tier in PRIO_SECONDS:            # the tier is worked out in Python (manual / model rule / automatic), so filter after loading
+            with self.lock:
+                allr = self.db.execute(f"SELECT * FROM products{w} ORDER BY COALESCE(added_at,0) DESC, asin", args).fetchall()
+            hit = [r for r in allr if eff_priority(r) == tier]
+            return len(hit), hit[offset:offset + limit]
         with self.lock:
             total = self.db.execute(f"SELECT COUNT(*) FROM products{w}", args).fetchone()[0]
             rows = self.db.execute(f"SELECT * FROM products{w} ORDER BY COALESCE(added_at,0) DESC, asin LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
