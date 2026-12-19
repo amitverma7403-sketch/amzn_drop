@@ -48,6 +48,20 @@ def cfg() -> Dict[str, str]:
     return vals
 
 
+def audit(chat: str, action: str, detail: str = "") -> None:
+    """Writes 'who did what' into the tracker database so it shows in the dashboard (Logs -> Admin activity)."""
+    import sqlite3
+    try:
+        path = cfg().get("DB_PATH") or os.path.join(HERE, "amazon.db")
+        db = sqlite3.connect(path, timeout=5)
+        db.execute("CREATE TABLE IF NOT EXISTS admin_log(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, actor TEXT, action TEXT, detail TEXT)")
+        db.execute("INSERT INTO admin_log(ts,actor,action,detail) VALUES(?,?,?,?)", (time.time(), "telegram:" + chat, action[:60], detail[:400]))
+        db.commit()
+        db.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def now_s() -> str:
     return datetime.datetime.now(IST).strftime("%d %b %H:%M")
 
@@ -227,6 +241,7 @@ class Bot:
 
     async def systemctl(self, chat: str, action: str) -> None:
         svc = self.service()
+        audit(chat, f"Service {action}", svc)
         await self.send(chat, f"⏳ {action} {svc} ...")
         out = await self.sh("systemctl", action, svc, timeout=60)
         await asyncio.sleep(4)
@@ -275,9 +290,11 @@ class Bot:
         elif data == "status":
             await self.on_command(chat, "/status")
         elif data in ("pause", "resume"):
+            audit(chat, "Scheduler " + data)
             r = await self.dash_post("/api/" + data)
             await self.send(chat, "⏸ Scheduler paused - nothing is checked until you resume." if r.get("paused") else ("▶️ Scheduler running." if "paused" in r else f"⚠️ {html.escape(str(r.get('error')))}"), self.MENU)
         elif data == "pxchk":
+            audit(chat, "Proxy check")
             await self.send(chat, "🌐 Checking the proxy (about 15 s) ...")
             r = await self.dash_post("/api/proxy_check", {"n": 6}, timeout=120)
             if "error" in r:

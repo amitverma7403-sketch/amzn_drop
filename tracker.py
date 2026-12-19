@@ -24,7 +24,7 @@ if __name__ == "__main__":      # lets dashboard.py do `import tracker` and get 
     sys.modules.setdefault("tracker", sys.modules["__main__"])
 
 # --------------------------------------------------------------------------- config
-from common import (_load_env, env, env_f, env_set, log, log_exception, IST, HERE, LOG_FILE)
+from common import (_load_env, env, env_f, env_set, log, log_exception, log_tail, IST, HERE, LOG_FILE)
 from categories import (CAT_DEFS, CATEGORIES, CATEGORY_NAMES, BANDS, BRANDS, GENERIC_BANDS, GROUPS, JUNK, FOR_DEVICE, guess_category, prompts_for)
 
 BASE = "https://www.amazon.in"
@@ -497,6 +497,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS history(asin TEXT, at REAL, price REAL, in_stock INTEGER);
             CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY, at REAL);
             CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS admin_log(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, actor TEXT, action TEXT, detail TEXT);
             CREATE TABLE IF NOT EXISTS cat_settings(category TEXT PRIMARY KEY, track INTEGER DEFAULT 1, alerts INTEGER DEFAULT 1, chat_id TEXT DEFAULT '');
             CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY AUTOINCREMENT, asin TEXT, title TEXT, category TEXT, at REAL,
               kinds TEXT, price REAL, previous REAL, final REAL, mrp REAL, saving REAL, pct REAL, score INTEGER, reason TEXT, bank TEXT, emi TEXT);
@@ -684,6 +685,46 @@ class Store:
             if kw.get("bot_token") is not None:
                 self.db.execute("UPDATE cat_settings SET bot_token=? WHERE category=?", (str(kw["bot_token"]).strip(), cat))
             self.db.commit()
+
+    # ---- admin activity log ("who did what") ----
+    def audit(self, action: str, detail: str = "", actor: str = "dashboard") -> None:
+        try:
+            with self.lock:
+                self.db.execute("INSERT INTO admin_log(ts,actor,action,detail) VALUES(?,?,?,?)", (time.time(), actor, action[:60], str(detail)[:400]))
+                self.db.execute("DELETE FROM admin_log WHERE id < (SELECT MAX(id) FROM admin_log) - 5000")
+                self.db.commit()
+        except sqlite3.Error:
+            pass
+
+    def audit_list(self, limit: int = 200, q: str = "") -> List[Dict[str, Any]]:
+        with self.lock:
+            if q:
+                like = f"%{q}%"
+                rows = self.db.execute("SELECT * FROM admin_log WHERE action LIKE ? OR detail LIKE ? OR actor LIKE ? ORDER BY id DESC LIMIT ?", (like, like, like, limit)).fetchall()
+            else:
+                rows = self.db.execute("SELECT * FROM admin_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [{"id": r["id"], "ts": r["ts"], "actor": r["actor"], "action": r["action"], "detail": r["detail"]} for r in rows]
+
+    # ---- manual category filters (your own rules, saved per category) ----
+    def filters_load(self) -> None:
+        try:
+            CAT_FILTERS.clear()
+            CAT_FILTERS.update(json.loads(self.kv_get("cat_filters") or "{}"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def filter_set(self, cat: str, spec: Optional[Dict[str, Any]]) -> None:
+        if spec and any(spec.get(k) for k in ("keep", "drop", "min", "max")):
+            CAT_FILTERS[cat] = spec
+        else:
+            CAT_FILTERS.pop(cat, None)
+        self.kv_set("cat_filters", json.dumps(CAT_FILTERS))
+
+    def filter_rows(self, cat: str, spec: Dict[str, Any], mine: bool = False) -> List[sqlite3.Row]:
+        """Products of this category that fail the filter. mine=False: only products the crawler added (source 'auto')."""
+        with self.lock:
+            rows = self.db.execute("SELECT asin,title,source,COALESCE(price,list_price) AS p FROM products WHERE category=?" + ("" if mine else " AND source='auto'"), (cat,)).fetchall()
+        return [r for r in rows if not filter_ok(spec, r["title"] or "", r["p"])]
 
     def junk_rows(self, cat: str = "ALL") -> List[sqlite3.Row]:
         """Products the crawler added on its own (source 'auto') that the current filters would not accept (accessories, spares, too cheap).
@@ -1592,6 +1633,7 @@ class Engine:
         return {"ok": True, "accounts": k}
 
     def load_rules(self) -> None:
+        self.store.filters_load()
         text = self.store.kv_get("prio_rules")
         if text is None:
             text = DEFAULT_RULES
@@ -2178,11 +2220,34 @@ def parse_search(html: str) -> Dict[str, Any]:
     return {"items": items, "has_next": has_next}
 
 
+CAT_FILTERS: Dict[str, Dict[str, Any]] = {}          # your manual per-category rules: {"mobiles": {"keep": "5g, gb", "drop": "case, panel", "min": 3000, "max": 0}}
+
+
+def _words(s: Any) -> List[str]:
+    return [w.strip().lower() for w in re.split(r"[,\n]", str(s or "")) if w.strip()]
+
+
+def filter_ok(spec: Dict[str, Any], title: str, price: Optional[float]) -> bool:
+    """keep = title must contain at least one of these words; drop = title must contain none; min / max = price range (price unknown = not judged)."""
+    t = (title or "").lower()
+    keep, drop = _words(spec.get("keep")), _words(spec.get("drop"))
+    if keep and not any(w in t for w in keep):
+        return False
+    if any(w in t for w in drop):
+        return False
+    lo, hi = float(spec.get("min") or 0), float(spec.get("max") or 0)
+    if price is not None and ((lo and price < lo) or (hi and price > hi)):
+        return False
+    return True
+
+
 def keep_item(cat: Optional[str], it: Dict[str, Any]) -> bool:
     """cat=None means a free-keyword crawl: keep any real product."""
     t = it["title"]
     if not t or not it["asin"]:
         return False
+    if cat and cat in CAT_FILTERS and not filter_ok(CAT_FILTERS[cat], t, it["price"]):
+        return False                                   # your own manual rule for this category
     if not cat or cat not in CAT_DEFS:
         return True
     d = CAT_DEFS[cat]

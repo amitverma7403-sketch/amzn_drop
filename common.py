@@ -52,9 +52,30 @@ IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 LOG_FILE = env("LOG_FILE", os.path.join(HERE, "tracker.log"))
 LOG_MAX_MB = env_f("LOG_MAX_MB", 16)             # total size kept on disk (current file + one backup)
 _log_lock = threading.Lock()
+import collections as _collections
+LOG_RING = _collections.deque(maxlen=4000)
+
+
+_log_seq = [0]
+
+
+def _ring_add(line: str) -> None:
+    with _log_lock:
+        for part in str(line).split("\n"):
+            _log_seq[0] += 1
+            LOG_RING.append((_log_seq[0], part))
+
+
+def log_tail(after: int = 0, n: int = 300) -> dict:
+    """Lines held in memory for the dashboard terminal: newer than `after`, at most n."""
+    with _log_lock:
+        rows = [(i, t) for i, t in LOG_RING if i > after]
+    rows = rows[-n:]
+    return {"last": _log_seq[0], "lines": [{"i": i, "t": t} for i, t in rows]}
 
 
 def _write_file(line: str) -> None:
+    _ring_add(line)
     if not LOG_FILE or LOG_FILE.lower() in ("off", "none"):
         return
     try:

@@ -153,3 +153,8 @@ The report shows the check limit left, API errors, errors opening Amazon, and ne
 Dashboard -> Watchlist -> Crawl -> type `mobiles` (or `all`). With a Creators API account set, the crawl uses `SearchItems`
 (10 products per call, ItemPage 1-10) over the price bands and brands in `categories.py`, so it does not touch Amazon search pages.
 Each search call uses the same daily limit as price checks, so it stops when `DISCOVER_API_RESERVE` (30%) of the day's limit is left.
+
+## Manual category filter, terminal and admin activity
+
+- **Watchlist -> click a category chip -> Filter category:** your own rule (keep words, remove words, lowest / highest price). Preview shows what would go; "Filter - remove the rest" deletes it and saves the rule so future crawls follow it too. Products you added yourself are kept unless you tick the box.
+- **Terminal & activity -> Terminal:** the live tracker log in the browser (filter, pause, copy). **Admin activity:** who did what (dashboard and Telegram admin bot), with time. Passwords, tokens and proxy credentials are never written to it.

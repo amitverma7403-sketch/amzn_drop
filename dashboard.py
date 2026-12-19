@@ -87,6 +87,10 @@ td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle}t
 .toast{position:fixed;right:20px;bottom:20px;background:var(--card);border:1px solid var(--line);padding:10px 14px;border-radius:var(--r-sm);box-shadow:0 8px 30px rgba(0,0,0,.25);opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none;z-index:50;max-width:340px}
 .toast.show{opacity:1;transform:none}.toast.err{border-color:var(--bad);color:var(--bad)}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:grid;place-items:center;z-index:40;padding:20px}.modal>div{width:min(760px,100%)}
+.term{background:#0a0e13;color:#c9d4df;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:1px solid var(--line);border-radius:var(--r);height:calc(100vh - 290px);min-height:320px;overflow:auto;padding:10px 14px;white-space:pre-wrap;word-break:break-word}
+.term div{padding:0 2px;border-radius:3px}.term div:hover{background:#ffffff0d}.term .e{color:#ff7b6e}.term .w{color:#f0b85a}.term .a{color:#6cb8ff}.term .d{color:#7fd9a8}.term .t{color:#6f8196}.term .x{color:#b79bff}
+.tb{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}.live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mut)}.live i{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px #4cc38a33}.live.off i{background:var(--mut);box-shadow:none}
+.fpanel{border:1px solid var(--acc);border-radius:var(--r);background:var(--card);padding:14px 16px;margin-bottom:12px}.fpanel.hide{display:none}.fpanel label{display:block;font-size:12px;color:var(--mut);margin:0 0 4px}.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:900px){.fgrid{grid-template-columns:1fr}}
 .empty{text-align:center;padding:60px 20px;color:var(--mut)}
 .sk{height:14px;border-radius:5px;background:linear-gradient(90deg,var(--bg2),var(--hover),var(--bg2));background-size:200% 100%;animation:sk 1.1s infinite}
 @keyframes sk{to{background-position:-200% 0}}@keyframes sp{to{transform:rotate(360deg)}}.spin svg{animation:sp .9s linear infinite}
@@ -109,7 +113,7 @@ h2{font-size:15px;margin:0 0 6px;font-weight:650}.g2{display:grid;grid-template-
    <button class="btn" id="bSound" onclick="toggleSound()"></button><button class="btn" id="bNotif" onclick="enableNotif()"></button>
    <button class="btn" id="bSched" onclick="toggleSched()"></button><button class="btn ic" id="rf" onclick="refreshAll()" title="Refresh"></button></div>
   <div class="stats" id="stats"></div>
-  <div id="v-deals"></div><div id="v-watch" class="hide"></div><div id="v-cats" class="hide"></div><div id="v-prio" class="hide"></div><div id="v-ctl" class="hide"></div><div id="v-api" class="hide"></div><div id="v-health" class="hide"></div>
+  <div id="v-deals"></div><div id="v-watch" class="hide"></div><div id="v-cats" class="hide"></div><div id="v-prio" class="hide"></div><div id="v-ctl" class="hide"></div><div id="v-api" class="hide"></div><div id="v-health" class="hide"></div><div id="v-logs" class="hide"></div>
  </main>
 </div>
 <div class="toast" id="toast"></div><div id="modal"></div>
@@ -118,7 +122,7 @@ const $=id=>document.getElementById(id),inr=n=>(n||n===0)?'₹'+Math.round(n).to
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const IC={deals:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',watch:'<path d="M3 6h18M3 12h18M3 18h12"/>',cats:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
  prio:'<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h0"/>',ctl:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',api:'<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3M9 9h6v6H9z"/>',
- health:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
+ health:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',logs:'<path d="M4 17l6-6-6-6M12 19h8"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
  refresh:'<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',play:'<path d="M7 4v16l13-8z"/>',pause:'<path d="M8 4v16M16 4v16"/>',bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/>',vol:'<path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6"/>',mute:'<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>',
  ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24">${IC[n]||''}</svg>`;
@@ -134,10 +138,10 @@ function chrome(){const dark=document.documentElement.dataset.theme==='dark',h=S
  const nOn=typeof Notification!=='undefined'&&Notification.permission==='granted';$('bNotif').innerHTML=ic('bell')+(nOn?'Browser alerts on':'Enable browser alerts');$('bNotif').className='btn'+(nOn?' on':'');
  $('bSched').innerHTML=ic(run?'pause':'play')+(run?'Scheduler live':'Scheduler paused');$('bSched').className='btn'+(run?' on':'');
  $('rf').innerHTML=ic('refresh');
- const T=[['deals','Live deals',S.deals.length],['watch','Watchlist',(h.m&&h.m.products)||''],['cats','Categories & alerts',''],['prio','Priority',''],['ctl','Control room',''],['api','API & limit',''],['health','Engine & health','']];
+ const T=[['deals','Live deals',S.deals.length],['watch','Watchlist',(h.m&&h.m.products)||''],['cats','Categories & alerts',''],['prio','Priority',''],['ctl','Control room',''],['api','API & limit',''],['health','Engine & health',''],['logs','Terminal & activity','']];
  setHTML('nav',T.map(([k,l,n])=>`<button class="nav ${S.tab===k?'on':''}" onclick="setTab('${k}')">${ic(k==='cats'?'cats':k)}${l}<span class="n">${n}</span></button>`).join(''));
  setHTML('sidebox',`<div><span class="dot ${run?'':'off'}"></span>${run?'Engine running':'Engine paused'}</div><div>Telegram: ${(h.cfg&&h.cfg.telegram)?'configured':'<b style="color:var(--bad)">not set</b>'}</div><div>Proxy: ${(h.cfg&&h.cfg.proxy)?'on':'off'}</div>`);
- $('title').textContent={deals:'Live flash deals',watch:'Watchlist',cats:'Categories, bots & alerts',prio:'Priority rules',ctl:'Control room',api:'Creators API & limit',health:'Engine & health'}[S.tab]}
+ $('title').textContent={deals:'Live flash deals',watch:'Watchlist',cats:'Categories, bots & alerts',prio:'Priority rules',ctl:'Control room',api:'Creators API & limit',health:'Engine & health',logs:'Terminal & admin activity'}[S.tab]}
 function stats(){const h=S.health||{m:{}},m=h.m||{},by=h.by_cat||{};const top=Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>`${v} ${esc(CAT[k]||k)}`).join(' · ')||'—';
  const c=(l,v,s,cls='')=>`<div class="stat"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
  setHTML('stats',c('Products tracked',(m.products||0).toLocaleString('en-IN'),top)+c('Deals sent',m.deals||0,'Alerts dispatched to Telegram')+c('Scans',(m.checks||0).toLocaleString('en-IN'),(m.rps||0)+'/s · latency '+(m.latency||0)+' ms')+c('Blocked / errors',(m.blocked||0)+' / '+(m.errors||0),'Uptime '+Math.round((m.uptime||0)/60)+' min',m.blocked?'':'' ))}
@@ -241,8 +245,8 @@ function renderPrio(){const p=S.prio;if(document.activeElement&&document.activeE
 async function savePrio(){const r=await post('/api/priority_rules',{text:$('prText').value});if(r.ok){toast(r.errors&&r.errors.length?'Saved, but a line was skipped':'Rules saved');document.activeElement.blur();loadPrio();loadHealth()}else toast(r.error||'Not saved',1)}
 async function forceNow(){if(!confirm('Re-check every P0 + P1 product in full now?'))return;const r=await post('/api/force_recheck',{});toast(r.n+' products queued for a full recheck');loadPrio()}
 
-function setTab(k){S.tab=k;['deals','watch','cats','prio','ctl','api','health'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
- if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='prio'){renderPrio();loadPrio()}if(k==='ctl'){renderCtl();loadCtl()}if(k==='api'){renderApi();loadApi()}if(k==='health')renderHealth();if(k==='deals')renderDeals()}
+function setTab(k){S.tab=k;['deals','watch','cats','prio','ctl','api','health','logs'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
+ if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='prio'){renderPrio();loadPrio()}if(k==='ctl'){renderCtl();loadCtl()}if(k==='api'){renderApi();loadApi()}if(k==='health')renderHealth();if(k==='logs')renderLogs();if(k==='deals')renderDeals()}
 /* ---------- chime / notifications / scheduler ---------- */
 function chime(){try{const C=window.AudioContext||window.webkitAudioContext,c=new C();[[880,0,.16],[1174.66,.1,.32]].forEach(([f,a,b])=>{const o=c.createOscillator(),g=c.createGain();o.frequency.value=f;g.gain.setValueAtTime(.2,c.currentTime+a);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+b);o.connect(g);g.connect(c.destination);o.start(c.currentTime+a);o.stop(c.currentTime+b)})}catch(e){}}
 function toggleSound(){S.sound=!S.sound;localStorage.setItem('ar_sound',S.sound);if(S.sound)chime();chrome()}
@@ -273,6 +277,31 @@ function renderDeals(){
  setHTML('v-deals',h)}
 const lk=a=>'https://www.amazon.in/dp/'+a+(S.tag?'?tag='+S.tag:'');
 function copyLink(a){navigator.clipboard.writeText(lk(a));toast('Link copied')}
+/* ---------- terminal + admin activity ---------- */
+const L={sub:'term',last:0,lines:[],paused:false,follow:true,lvl:'ALL',q:'',busy:false,act:[],aq:''};
+const lcls=t=>/traceback|\berror\b|exception|failed|refused|\[error\]/i.test(t)?'e':/warn|429|blocked|stopped|resting|captcha|paused/i.test(t)?'w':/\[api|\[creators|\[api-only/i.test(t)?'a':/\[discover|\[admin|\[priority/i.test(t)?'x':/started|loaded|ok\b|finished|new/i.test(t)?'d':'';
+function renderLogs(){if(!$('lshell')){$('v-logs').innerHTML=`<div id="lshell"><div class="tb"><div class="seg" id="lsub"></div><span class="grow"></span></div><div id="lterm"></div><div id="lact" class="hide"></div></div>`}
+ setHTML('lsub',pill(L.sub==='term','Terminal',"L.sub='term';renderLogs()")+pill(L.sub==='act','Admin activity',"L.sub='act';renderLogs()"));
+ $('lterm').classList.toggle('hide',L.sub!=='term');$('lact').classList.toggle('hide',L.sub!=='act');
+ if(L.sub==='term'){if(!$('term')){$('lterm').innerHTML=`<div class="tb"><input id="lq" class="field" style="width:260px" autocomplete="off" placeholder="Filter lines (text)" oninput="L.q=this.value;drawTerm()" value="${esc(L.q)}"><div class="seg" id="llv"></div><span class="grow"></span><span class="live" id="llive"><i></i><span>live</span></span><button class="btn sm" id="lpause" onclick="L.paused=!L.paused;lbar()"></button><button class="btn sm" onclick="L.lines=[];drawTerm()">Clear view</button><button class="btn sm" onclick="navigator.clipboard.writeText(L.lines.map(x=>x.t).join('\n'));toast('Copied')">Copy</button></div><div class="term" id="term" onscroll="const e=this;L.follow=e.scrollTop+e.clientHeight>=e.scrollHeight-30"></div><div class="sm mut" id="lcount" style="margin-top:6px"></div>`}
+  lbar();pollLogs(true)}
+ else{if(!$('lact').innerHTML)$('lact').innerHTML=`<div class="tb"><input id="aq" class="field" style="width:280px" autocomplete="off" placeholder="Search who / what / details" oninput="L.aq=this.value;loadAct()"><span class="grow"></span><span class="sm mut">Everything done from the dashboard and the Telegram admin bot. Passwords, tokens and proxy credentials are never written here.</span></div><div class="card"><div class="tw"><table><thead><tr><th>When (IST)</th><th>Who</th><th>Action</th><th>Details</th></tr></thead><tbody id="abody"></tbody></table></div></div>`;loadAct()}}
+function lbar(){const p=$('lpause');if(p)p.textContent=L.paused?'Resume':'Pause';const lv=$('llive');if(lv){lv.className='live'+(L.paused?' off':'');lv.lastChild.textContent=L.paused?'paused':'live'}
+ setHTML('llv',['ALL','Errors','API','Discover','Admin'].map(x=>pill(L.lvl===x,x,`L.lvl='${x}';lbar();drawTerm()`)).join(''))}
+function lmatch(t){const q=L.q.trim().toLowerCase();if(q&&!t.toLowerCase().includes(q))return false;
+ if(L.lvl==='Errors')return/traceback|error|exception|failed|refused|429|blocked|warn|stopped/i.test(t);if(L.lvl==='API')return/\[api|\[creators/i.test(t);if(L.lvl==='Discover')return/\[discover/i.test(t);if(L.lvl==='Admin')return/\[admin|dashboard|telegram/i.test(t);return true}
+function drawTerm(){const e=$('term');if(!e)return;const rows=L.lines.filter(x=>lmatch(x.t));
+ e.innerHTML=rows.map(x=>{const m=x.t.match(/^(\d{2} \w{3} \d{2}:\d{2}:\d{2}) \| (.*)$/);return m?`<div class="${lcls(m[2])}"><span class="t">${esc(m[1])}</span>  ${esc(m[2])}</div>`:`<div class="${lcls(x.t)||'t'}">${esc(x.t)}</div>`}).join('')||'<div class="t">No lines yet.</div>';
+ $('lcount').textContent=rows.length+' lines shown · '+L.lines.length+' kept in memory (the full log is tracker.log on the server)';if(L.follow)e.scrollTop=e.scrollHeight}
+async function pollLogs(first){if(L.busy||S.tab!=='logs'||L.sub!=='term'||(L.paused&&!first))return;L.busy=true;
+ try{const r=await (await fetch('/api/logs?after='+(first&&!L.lines.length?0:L.last)+'&n='+(L.lines.length?500:800))).json();if(r.last<L.last){L.lines=[];L.last=0}
+  if(r.lines.length){L.lines=L.lines.concat(r.lines).slice(-3000)}L.last=r.last;if(r.lines.length||first)drawTerm()}catch(e){}L.busy=false}
+setInterval(()=>{if(!document.hidden)pollLogs(false)},1500);
+async function loadAct(){if(S.tab!=='logs'||L.sub!=='act'||document.activeElement===$('aq')&&false)return;
+ try{const r=await (await fetch('/api/audit?n=300&q='+encodeURIComponent(L.aq))).json();
+  const fmt=t=>new Date(t*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  setHTML('abody',r.rows.length?r.rows.map(x=>`<tr><td class="mono xs" style="white-space:nowrap">${fmt(x.ts)}</td><td><span class="tag ${x.actor.startsWith('telegram')?'acc':''}">${esc(x.actor)}</span></td><td class="b">${esc(x.action)}</td><td class="mut">${esc(x.detail)}</td></tr>`).join(''):'<tr><td colspan="4"><div class="empty">Nothing done yet.</div></td></tr>')}catch(e){}}
+setInterval(()=>{if(!document.hidden&&S.tab==='logs'&&L.sub==='act'&&document.activeElement!==$('aq'))loadAct()},5000);
 /* ---------- watchlist (server-side paging: only 50 rows are ever fetched) ---------- */
 const PS=50;let wT=null,wReq=0;
 function loadWatch(keepFocus){const w=S.w;w.loading=true;renderWatch();const id=++wReq;
@@ -286,8 +315,17 @@ function renderWatch(){const w=S.w,d=w.data,dsc=(S.health&&S.health.discover)||{
    <button class="btn pri" id="crawlGo" onclick="disc($('crawlQ').value)">Crawl</button><button class="btn" id="crawlAll" onclick="if(confirm('Crawl EVERY category? This sends many search requests and can take hours.'))disc('all')">Crawl all</button><button class="btn" id="junkBtn" onclick="junk()" title="Remove accessories, spares and wrong items the crawler added">Clean junk</button><button class="btn bad hide" id="crawlStop" onclick="post('/api/discover_stop');toast('Stopping…')">Stop</button></div>
    <div class="sm mut">Uses the Amazon Creators API search (10 products per call, no page blocking) when an API account is set; otherwise search pages. Runs only when you click — never automatically. Categories and their search prompts live in <span class="mono">categories.py</span>. If Amazon blocks search pages: <span class="mono">python tracker.py discover --from-file page.har</span></div><div class="sm b" id="crawlStatus" style="margin-top:6px"></div></div>
   <div class="tiles" id="wtiles"></div>
-  <div class="bar" style="margin-bottom:10px"><input id="qIn" name="wl_search_${Date.now()}" type="search" autocomplete="off" autocorrect="off" spellcheck="false" class="field grow" style="max-width:420px" placeholder="Search name, brand or ASIN" oninput="wSearch(this.value)" value="${esc(w.q)}"><span class="grow"></span><span class="sm mut" id="wcount"></span></div>
+  <div class="bar" style="margin-bottom:10px"><input id="qIn" name="wl_search_${Date.now()}" type="search" autocomplete="off" autocorrect="off" spellcheck="false" class="field grow" style="max-width:420px" placeholder="Search name, brand or ASIN" oninput="wSearch(this.value)" value="${esc(w.q)}"><span class="grow"></span><span class="sm mut" id="wcount"></span><button class="btn" id="fBtn" onclick="fpOpen()">${ic('watch')}Filter category</button></div>
   <div class="chips" id="wchips"></div>
+  <div class="fpanel hide" id="wfilter"><div class="row sb" style="margin-bottom:10px"><b id="fpTitle">Filter</b><button class="btn sm" onclick="$('wfilter').classList.add('hide')">Close</button></div>
+   <div class="sm mut" style="margin-bottom:12px">Your own rule for this category - it does not depend on Amazon. Products that fail it are removed from the Watchlist. Write words separated by commas; leave a box empty to skip it.</div>
+   <div class="fgrid"><div><label>KEEP only titles that contain one of these words</label><input id="fKeep" class="field" style="width:100%" placeholder="e.g. 5g, smartphone, gb ram"></div>
+   <div><label>REMOVE titles that contain any of these words</label><input id="fDrop" class="field" style="width:100%" placeholder="e.g. panel, battery, charger, case, cover, for iqoo"></div>
+   <div><label>Lowest price ₹ (cheaper is removed)</label><input id="fMin" type="number" class="field" style="width:100%" placeholder="e.g. 5000"></div>
+   <div><label>Highest price ₹ (dearer is removed)</label><input id="fMax" type="number" class="field" style="width:100%" placeholder="no limit"></div></div>
+   <div class="row" style="margin:12px 0 6px;gap:18px;flex-wrap:wrap"><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" class="cbx" id="fMine"> also check products I added myself</label><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" class="cbx" id="fSave" checked> use this rule for future crawls too</label></div>
+   <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" onclick="fpPreview()">Preview what will be removed</button><button class="btn bad" id="fGo" onclick="fpApply()">Filter - remove the rest</button><button class="btn" id="fClr" onclick="fpClear()">Clear saved rule</button><span class="sm" id="fMsg" style="margin-left:6px"></span></div>
+   <div class="sm" id="fPrev" style="margin-top:10px"></div></div>
   <div class="bulk hide" id="wbulk"></div>
   <div class="card"><div class="tw"><table><thead><tr><th style="width:34px"><input type="checkbox" class="cbx" id="wall" title="Select this page" onchange="wAll(this.checked)"></th><th>Product</th><th>Selling</th><th>Last price</th><th>Blocked on card</th><th>Lowest</th><th>Target ₹</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="wbody"></tbody></table></div><div class="pg" id="wpg"></div></div></div>`}
  crawlUI();
@@ -316,6 +354,19 @@ async function junk(){const cat=S.w.cat||'ALL';const r=await (await fetch('/api/
  if(!r.n){toast('No junk found'+(cat==='ALL'?'':' in this category'));return}
  if(!confirm('Remove '+r.n+' crawler-added items that look like accessories / spares / wrong items'+(cat==='ALL'?'':' from '+(CAT[cat]||cat))+'?\n\nExamples:\n'+r.sample.map(x=>'• '+x.title).join('\n')+'\n\nProducts you added yourself are never touched.'))return;
  const d=await post('/api/junk_remove',{cat});toast(d.ok?d.n+' removed':'Failed',!d.ok);loadWatch()}
+function fpSpec(){return{keep:$('fKeep').value,drop:$('fDrop').value,min:$('fMin').value?Number($('fMin').value):0,max:$('fMax').value?Number($('fMax').value):0}}
+async function fpOpen(){const c=S.w.cat;if(c==='ALL'){toast('Click a category chip first (for example Mobiles), then Filter',1);return}
+ $('wfilter').classList.remove('hide');$('fpTitle').textContent='Filter: '+(CAT[c]||c);$('fPrev').innerHTML='';$('fMsg').textContent='';
+ try{const r=await (await fetch('/api/cat_filter?cat='+encodeURIComponent(c))).json();$('fKeep').value=r.keep||'';$('fDrop').value=r.drop||'';$('fMin').value=r.min||'';$('fMax').value=r.max||'';$('fClr').style.display=(r.keep||r.drop||r.min||r.max)?'':'none';if(r.keep||r.drop||r.min||r.max)$('fMsg').innerHTML='<span style="color:var(--ok)">A saved rule is active for new crawls</span>'}catch(e){}}
+async function fpPreview(){const r=await post('/api/cat_filter_preview',{cat:S.w.cat,spec:fpSpec(),mine:$('fMine').checked});
+ if(!r.ok){toast(r.error||'Failed',1);return}
+ $('fPrev').innerHTML=r.n?`<b style="color:var(--bad)">${r.n}</b> of ${r.of} products would be removed. Examples:<div class="mut" style="margin-top:4px">${r.sample.map(x=>'• '+esc(x.title)+(x.price?' — '+inr(x.price):'')).join('<br>')}</div>`:'<span style="color:var(--ok)">Nothing would be removed.</span>'}
+async function fpApply(){const sp=fpSpec();if(!(sp.keep||sp.drop||sp.min||sp.max)){toast('Write at least one rule',1);return}
+ const pv=await post('/api/cat_filter_preview',{cat:S.w.cat,spec:sp,mine:$('fMine').checked});if(!pv.ok){toast(pv.error||'Failed',1);return}
+ if(!confirm('Remove '+pv.n+' of '+pv.of+' '+(CAT[S.w.cat]||S.w.cat)+' products that fail this filter?\n\nThis also deletes their price history.'+($('fMine').checked?'\nIncludes products you added yourself.':'')))return;
+ const r=await post('/api/cat_filter_apply',{cat:S.w.cat,...sp,mine:$('fMine').checked,save:$('fSave').checked});
+ if(r.ok){toast(r.n+' removed');$('fPrev').innerHTML='';S.w.sel.clear();loadWatch();fpOpen()}else toast(r.error||'Failed',1)}
+async function fpClear(){await post('/api/cat_filter_clear',{cat:S.w.cat});toast('Saved rule cleared');fpOpen()}
 function wPick(a,on){const s=S.w.sel;on?s.add(a):s.delete(a);renderWatch()}
 function wAll(on){const s=S.w.sel;((S.w.data||{}).rows||[]).forEach(p=>on?s.add(p.asin):s.delete(p.asin));renderWatch()}
 function wBulkUI(){const n=S.w.sel.size,b=$('wbulk');if(!b)return;b.className='bulk'+(n?'':' hide');
@@ -386,6 +437,44 @@ class QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+_SKIP_AUDIT = {"/api/proxy_check", "/api/category_test", "/api/cat_filter_preview", "/api/admin_bot_test"}
+
+
+def audit_text(path: str, d: Dict[str, Any]) -> Optional[tuple]:
+    """(action, detail) for the admin activity log. Only safe fields are ever written: no tokens, passwords or proxy credentials."""
+    g = lambda k: str(d.get(k, ""))[:120]  # noqa: E731
+    on = lambda k: "on" if d.get(k) in (True, "on", 1, "1", "true") else "off"  # noqa: E731
+    m = {
+        "/api/proxy": ("Proxy switch", lambda: "proxy " + on("on")),
+        "/api/proxy_url": ("Proxy address changed", lambda: "new address saved (host only is shown in the dashboard)"),
+        "/api/tag": ("Affiliate tag", lambda: "tag set to " + g("tag")),
+        "/api/hybrid": ("API mode", lambda: "hybrid " + on("on")),
+        "/api/offers": ("Offer check", lambda: "offer check " + on("on")),
+        "/api/creators_probe": ("API limit measured", lambda: "account " + g("n")),
+        "/api/creators_account": ("API account saved", lambda: "account " + g("n") + " tag " + g("tag")),
+        "/api/creators_pause": ("API account pause/resume", lambda: "account " + g("n") + (" paused" if d.get("paused") else " resumed")),
+        "/api/creators_limits": ("API limits saved", lambda: "limits updated"),
+        "/api/priority_rules": ("Priority rules saved", lambda: "rules updated"),
+        "/api/force_recheck": ("Forced recheck", lambda: "P0/P1 queued"),
+        "/api/bulk": ("Bulk action", lambda: f"{g('action')} {g('value')} on {len(d.get('asins') or [])} products"),
+        "/api/admin_bot": ("Admin bot settings", lambda: "token/id/interval saved"),
+        "/api/products": ("Products added", lambda: g("items")[:80] + (f" -> {g('priority')}" if d.get("priority") else "")),
+        "/api/priority": ("Priority set", lambda: f"{g('asin')} -> {g('priority')}"),
+        "/api/target": ("Target set", lambda: f"{g('asin')} -> {g('target')}"),
+        "/api/category": ("Category settings", lambda: f"{g('category')} track={d.get('track')} alerts={d.get('alerts')}"),
+        "/api/category_all": ("Category settings (all)", lambda: "changed for all categories"),
+        "/api/check": ("Check now", lambda: g("asin")),
+        "/api/pause": ("Scheduler paused", lambda: ""), "/api/resume": ("Scheduler resumed", lambda: ""),
+        "/api/discover": ("Crawl started", lambda: g("category")), "/api/discover_stop": ("Crawl stopped", lambda: ""),
+        "/api/junk_remove": ("Clean junk", lambda: g("cat")),
+        "/api/cat_filter_apply": ("Manual filter applied", lambda: f"{g('cat')}: removed what fails keep='{g('keep')}' drop='{g('drop')}' min={g('min')} max={g('max')}"),
+        "/api/cat_filter_clear": ("Manual filter cleared", lambda: g("cat")),
+    }
+    if path in m and path not in _SKIP_AUDIT:
+        return m[path][0], m[path][1]()
+    return None
+
+
 def make_handler(store: Store):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):  # silence
@@ -408,6 +497,19 @@ def make_handler(store: Store):
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path == "/api/logs":
+                from urllib.parse import parse_qs
+                from common import log_tail as _tail
+                q = parse_qs(self.path.partition("?")[2])
+                return self._json(_tail(int((q.get("after") or ["0"])[0] or 0), max(1, min(1500, int((q.get("n") or ["300"])[0] or 300)))))
+            if path == "/api/audit":
+                from urllib.parse import parse_qs
+                q = parse_qs(self.path.partition("?")[2])
+                return self._json({"rows": store.audit_list(int((q.get("n") or ["200"])[0] or 200), (q.get("q") or [""])[0].strip())})
+            if path == "/api/cat_filter":
+                from urllib.parse import parse_qs
+                from tracker import CAT_FILTERS as _CF
+                return self._json(_CF.get((parse_qs(self.path.partition("?")[2]).get("cat") or [""])[0]) or {})
             if path == "/api/junk":
                 from urllib.parse import parse_qs
                 cat = (parse_qs(self.path.partition("?")[2]).get("cat", ["ALL"])[0] or "ALL")
@@ -504,6 +606,40 @@ def make_handler(store: Store):
 
         def do_POST(self):
             d = self._body()
+            try:
+                a = audit_text(self.path, d)
+                if a and self.headers.get("X-Radar") == "1":       # refused requests are not 'done things'
+                    store.audit(a[0], a[1], "dashboard")
+            except Exception:  # noqa: BLE001
+                pass
+            if self.path == "/api/cat_filter_preview":
+                cat, spec = str(d.get("cat", "")), d.get("spec") or {}
+                if cat not in CAT_DEFS and cat != "other":
+                    return self._json({"ok": False, "error": "pick a category first"})
+                rows = store.filter_rows(cat, spec, bool(d.get("mine")))
+                with store.lock:
+                    tot = store.db.execute("SELECT COUNT(*) FROM products WHERE category=?", (cat,)).fetchone()[0]
+                return self._json({"ok": True, "n": len(rows), "of": tot, "sample": [{"asin": r["asin"], "title": (r["title"] or "")[:90], "price": r["p"]} for r in rows[:8]]})
+            if self.path == "/api/cat_filter_apply":
+                if self.headers.get("X-Radar") != "1":
+                    return self._json({"error": "forbidden"}, 403)
+                cat = str(d.get("cat", ""))
+                spec = {k: d.get(k) for k in ("keep", "drop", "min", "max")}
+                if cat not in CAT_DEFS and cat != "other":
+                    return self._json({"ok": False, "error": "pick a category first"})
+                if not any(spec.values()):
+                    return self._json({"ok": False, "error": "write at least one rule"})
+                rows = store.filter_rows(cat, spec, bool(d.get("mine")))
+                n = store.bulk([r["asin"] for r in rows], "remove")
+                if d.get("save", True):
+                    store.filter_set(cat, spec)
+                store.audit("Manual filter result", f"{cat}: {n} products removed" + (", rule saved for future crawls" if d.get("save", True) else ""), "dashboard")
+                return self._json({"ok": True, "n": n})
+            if self.path == "/api/cat_filter_clear":
+                if self.headers.get("X-Radar") != "1":
+                    return self._json({"error": "forbidden"}, 403)
+                store.filter_set(str(d.get("cat", "")), None)
+                return self._json({"ok": True})
             if self.path == "/api/bulk":
                 if self.headers.get("X-Radar") != "1":
                     return self._json({"error": "forbidden"}, 403)
@@ -631,7 +767,9 @@ def make_handler(store: Store):
             self._json({"error": "not found"}, 404)
 
         def do_DELETE(self):
-            store.remove(str(self._body().get("asin", "")))
+            a = str(self._body().get("asin", ""))
+            store.audit("Product removed", a, "dashboard")
+            store.remove(a)
             self._json({"ok": True})
 
     return H
