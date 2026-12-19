@@ -44,6 +44,8 @@ AFFILIATE_TAG = env("AMAZON_TAG")          # optional: ?tag=yourtag-21
 CONCURRENCY = int(env_f("CONCURRENCY", 12))
 MAX_RPS = env_f("MAX_REQUESTS_PER_SECOND", 2.0)             # hard cap on ALL Amazon requests (product + EMI + offers)
 PASS_SLEEP = env_f("PASS_SLEEP_SECONDS", 60)
+# OFFER_CHECK=off (needs HYBRID_MODE=on): API-only - price, stock and title come from the Creators API and NO product page is opened (no EMI / bank-offer reading).
+OFFER_CHECK = env("OFFER_CHECK", "on").lower() not in ("off", "0", "no", "false")
 PRIORITY_MODE = env("PRIORITY_MODE", "on").lower() in ("on", "1", "yes", "true")   # on: P0 first, each tier on its own interval; off: all products in turn
 FORCE_RECHECK_AT = env("FORCE_RECHECK_AT", "00:00")        # every night: all P0 + P1 products get a full recheck (HH:MM, this server's clock; off = never)
 FORCE_TIERS = tuple(x.strip().upper() for x in env("FORCE_RECHECK_TIERS", "P0,P1").split(",") if x.strip())
@@ -1416,6 +1418,19 @@ class Engine:
         STATE["proxy_check"] = out
         return out
 
+    def offers_set(self, on: bool) -> bool:
+        """Offer / EMI page checks on or off. Off = API-only, which needs hybrid mode and at least one working account."""
+        global OFFER_CHECK
+        if not on:
+            if not HYBRID:
+                raise ValueError("turn hybrid mode on first - API-only needs the Creators API")
+            if not self._creators().accounts:
+                raise ValueError("no Creators API account is configured")
+        OFFER_CHECK = bool(on)
+        env_set("OFFER_CHECK", "on" if on else "off")
+        log(f"[control] offer / EMI page checks switched {'ON' if on else 'OFF (API-only: no product page is opened)'} from the dashboard")
+        return OFFER_CHECK
+
     def hybrid_set(self, on: bool) -> bool:
         global HYBRID
         HYBRID = bool(on)
@@ -1500,7 +1515,12 @@ class Engine:
         """Price + stock of the due products from the Creators API (10 per call). A product whose price is unchanged, that the page also
         showed in stock (or out of stock in both) and whose EMI/offers are still fresh needs no page request. Everything else goes on
         to the normal page check. Any API problem just returns the rows untouched (the old way keeps working)."""
-        if not HYBRID or not rows or time.time() < self._api_off_until:
+        if not HYBRID or not rows:
+            return rows
+        if time.time() < self._api_off_until:
+            if not OFFER_CHECK:         # API-only: nothing may open a page, so wait for the pause to end
+                await asyncio.sleep(2)
+                return []
             return rows
         import creators as CR
         cli = self._creators()
@@ -1514,25 +1534,30 @@ class Engine:
             await asyncio.sleep(min(w, 5.0))
             return []
         STATE["api_paced"] = 0
+        api_only = not OFFER_CHECK
         if not cli.accounts:
-            log("[api] HYBRID_MODE=on but no CREATORS_1_ID / _SECRET / _TAG in .env - using page checks only")
+            log("[api] HYBRID_MODE=on but no CREATORS_1_ID / _SECRET / _TAG in .env - " + ("API-only mode has nothing to work with, add an account" if not OFFER_CHECK else "using page checks only"))
             self._api_off_until = time.time() + 3600
-            return rows
+            return rows if OFFER_CHECK else []
         while STATE.get("api_probe"):
             await asyncio.sleep(0.5)
         now = time.time()
         done: set = set()
         c0 = {k: STATE.get(k, 0) for k in ("api_same", "api_oos", "api_full", "api_calls")}
+        ap0 = STATE.get("api_applied", 0)
 
         async def one(group: List[sqlite3.Row]) -> None:
             try:
                 raw = await cli.get_items([r["asin"] for r in group])
             except Exception as e:  # noqa: BLE001
+                if api_only:
+                    done.update(r["asin"] for r in group)       # API-only: never fall back to the pages - the products stay due and are retried
+                    await asyncio.sleep(3)
                 self._api_fail += 1
                 STATE["api_err"] = STATE.get("api_err", 0) + 1
                 STATE["api_last_error"] = f"{type(e).__name__}: {_redact(str(e))[:200]}"
                 if self._api_fail in (1, 5, 20):
-                    log(f"[api] Creators API call failed ({self._api_fail} in a row): {STATE['api_last_error']} - these products get a normal page check")
+                    log(f"[api] Creators API call failed ({self._api_fail} in a row): {STATE['api_last_error']} - " + ("they stay due and are retried (API-only mode)" if api_only else "these products get a normal page check"))
                 if self._api_fail >= 20:
                     self._api_off_until = time.time() + 900
                     log("[api] 20 failures in a row - API screening paused for 15 min, page checks continue")
@@ -1544,6 +1569,23 @@ class Engine:
                 g = got.get(r["asin"])
                 if g is None:
                     STATE["api_unknown"] = STATE.get("api_unknown", 0) + 1
+                    if api_only:       # Amazon sent nothing for it (not sold on amazon.in / no listing): look again in 30 min
+                        self.store.update(r["asin"], last_checked=now, next_check=now + 1800)
+                        done.add(r["asin"])
+                    continue
+                if api_only:
+                    cur = {"title": g["title"] or r["title"], "price": g["price"] if g["in_stock"] else r["price"], "mrp": g["mrp"] or r["mrp"],
+                           "in_stock": g["in_stock"], "seller": g["seller"] or r["seller"], "seller_id": r["seller_id"], "image": r["image"],
+                           "offers": json.loads(r["offers"] or "[]"), "listing_id": None}
+                    try:
+                        await self._apply(r, cur, None, None)
+                        STATE["api_applied"] = STATE.get("api_applied", 0) + 1
+                        STATE["ok"] += 1
+                        STATE["checks"] += 1
+                    except Exception as e:  # noqa: BLE001
+                        log(f"[api] could not process {r['asin']}: {type(e).__name__}: {_redact(str(e))[:120]}")
+                        self.store.update(r["asin"], last_checked=now, next_check=now + 300)
+                    done.add(r["asin"])
                     continue
                 fields: Dict[str, Any] = {}
                 if g["title"] and not r["title"]:
@@ -1574,6 +1616,9 @@ class Engine:
             self.store.kv_set("creators_day", json.dumps(cli.save_state()))
         except Exception:  # noqa: BLE001
             pass
+        if api_only:
+            log(f"[api-only] {len(rows)} products in {d['api_calls']} API call(s): {STATE.get('api_applied', 0) - ap0} updated, no product page opened")
+            return []
         log(f"[api] {len(rows)} products in {d['api_calls']} API call(s): {len(done)} need no page request "
             f"({d['api_same']} price unchanged, {d['api_oos']} out of stock) | {len(rows) - len(done)} go on to the page check")
         return [r for r in rows if r["asin"] not in done]
@@ -1598,7 +1643,7 @@ class Engine:
         return res
 
     def creators_info(self) -> Dict[str, Any]:
-        out: Dict[str, Any] = {"hybrid": HYBRID, "accounts": [], "probes": json.loads(self.store.kv_get("creators_probe") or "[]"),
+        out: Dict[str, Any] = {"hybrid": HYBRID, "offers": OFFER_CHECK, "accounts": [], "probes": json.loads(self.store.kv_get("creators_probe") or "[]"),
                                "counters": {k: STATE.get(k, 0) for k in ("api_calls", "api_same", "api_oos", "api_full", "api_err", "api_unknown")},
                                "last_error": STATE.get("api_last_error", ""), "rate60": 0.0, "paced": STATE.get("api_paced", 0), "used": 0, "cap_day": 0}
         try:
@@ -1725,98 +1770,106 @@ class Engine:
                             cards = parsed
                 except Exception:  # noqa: BLE001
                     pass
-            card_strings = offer_strings(cards) if cards is not None else None
-            events = []
-            prev_price = row["price"]
-            if in_stock and row["baselined"]:
-                events = diff(row, cur, emi, card_strings)
-            fields: Dict[str, Any] = dict(
-                title=cur["title"] or row["title"], image=cur.get("image") or row["image"], seller_id=seller_id, seller=cur["seller"],
-                price=cur["price"] if in_stock else row["price"], mrp=cur["mrp"] or row["mrp"],
-                in_stock=int(in_stock), offers=json.dumps(cur["offers"]), last_checked=time.time(), fails=0,
-                next_check=0,
-                baselined=1 if (in_stock or row["baselined"]) else 0)
-            if in_stock and cur["price"] and (row["lowest"] is None or cur["price"] < row["lowest"]):
-                fields["lowest"] = cur["price"]
-            if in_stock and cur["price"] and row["price"] and abs(cur["price"] - row["price"]) >= 0.5:
-                fields["prev_price"] = row["price"]          # the last 2 prices are always kept: price (now) + prev_price (before the last change)
-            if cards is not None:
-                fields.update(cards=json.dumps(cards), card_offers=json.dumps(card_strings), cards_checked=time.time())
-            if emi is not None:
-                fields["emi"] = json.dumps(emi)
-                fields["emi_checked"] = time.time()
-                seen = {tuple(x) for x in json.loads(row["emi_seen"] or "[]")} | {(b["bank"], p["tenure"]) for b in emi for p in b["nocost"]}
-                fields["emi_seen"] = json.dumps(sorted(seen))
-            if not row["category"]:
-                _g = guess_category(cur["title"] or "")
-                if _g:
-                    fields["category"] = _g
-            if in_stock and cur["price"]:
-                _c = cards if cards is not None else json.loads(row["cards"] or "{}")
-                _f = best_upfront(cur["price"], _c)["amount"]
-                _fresh = row["best_final"] is not None and row["best_final_at"] and time.time() - row["best_final_at"] < 86400
-                if not _fresh or _f < row["best_final"]:     # reference = lowest final amount seen in the last 24h
-                    fields["best_final"], fields["best_final_at"] = _f, time.time()
-            if in_stock:
-                fields["offer_max"] = json.dumps(update_offer_max(json.loads(row["offer_max"] or "{}"), cur["offers"], card_strings))
-            self.store.update(asin, **fields)
-            if not row["price"] or row["price"] != cur["price"] or row["in_stock"] != int(in_stock):
-                self.store.history(asin, cur["price"], in_stock)
-            if not in_stock or not events:
-                return
-            # --- gating: target price, then cool-down
-            cards_now = cards if cards is not None else json.loads(row["cards"] or "{}")
-            emi_for_best = emi if emi is not None else json.loads(row["emi"] or "[]")
-            best = best_upfront(cur["price"], cards_now, emi_for_best)
-            final_amount = best["amount"]
-            # offer-only changes alert only when they push the final amount below the best ever seen (kills flicker spam)
-            never = row["best_final"] is None
-            expired = (not never) and not (row["best_final_at"] and time.time() - row["best_final_at"] < 86400)
-            prev_best = row["best_final"]
-            improved = (not never) and (expired or final_amount <= prev_best - MIN_FINAL_DROP_INR)
-            kept = [e for e in events if e.get("src") != "card" or improved]
-            if len(kept) < len(events):
-                log(f"[quiet] {asin} card-offer change ignored: final {fmt_inr(final_amount)} not below best {fmt_inr(prev_best) if prev_best else 'n/a'}")
-            events = kept
-            if not events:
-                return
-            if REFS is not None:
-                _m = REFS.match(fields["title"] or "")
-                if _m:
-                    _ref, _nm = _m
-                    _val = cur["price"] if REF_COMPARE == "price" else final_amount
-                    if _ref < 0.4 * cur["price"]:
-                        log(f"[ref] {asin}: reference {fmt_inr(_ref)} ({_nm}) is under 40% of the price {fmt_inr(cur['price'])} - looks like a typo in the sheet, reference ignored")
-                    elif _val > _ref:
-                        log(f"[ref] {asin} no alert: {fmt_inr(_val)} > reference {fmt_inr(_ref)} ({_nm})")
-                        return
-                elif REF_UNMATCHED == "skip":
-                    log(f"[ref] {asin} no alert: no reference price for '{(fields['title'] or '')[:50]}'")
+            await self._apply(row, cur, emi, cards)
+
+    async def _apply(self, row: sqlite3.Row, cur: Dict[str, Any], emi: Optional[list], cards: Optional[dict]) -> None:
+        """Everything that follows a successful read of a product: save it, find what changed, gate it (reference / target / cool-down), alert.
+        `cur` comes from the product page (check) or from the Creators API (api_screen in API-only mode); emi / cards are None when not read now."""
+        asin = row["asin"]
+        in_stock = bool(cur["in_stock"])
+        seller_id = cur["seller_id"] or row["seller_id"]
+        card_strings = offer_strings(cards) if cards is not None else None
+        events = []
+        prev_price = row["price"]
+        if in_stock and row["baselined"]:
+            events = diff(row, cur, emi, card_strings)
+        fields: Dict[str, Any] = dict(
+            title=cur["title"] or row["title"], image=cur.get("image") or row["image"], seller_id=seller_id, seller=cur["seller"],
+            price=cur["price"] if in_stock else row["price"], mrp=cur["mrp"] or row["mrp"],
+            in_stock=int(in_stock), offers=json.dumps(cur["offers"]), last_checked=time.time(), fails=0,
+            next_check=0,
+            baselined=1 if (in_stock or row["baselined"]) else 0)
+        if in_stock and cur["price"] and (row["lowest"] is None or cur["price"] < row["lowest"]):
+            fields["lowest"] = cur["price"]
+        if in_stock and cur["price"] and row["price"] and abs(cur["price"] - row["price"]) >= 0.5:
+            fields["prev_price"] = row["price"]          # the last 2 prices are always kept: price (now) + prev_price (before the last change)
+        if cards is not None:
+            fields.update(cards=json.dumps(cards), card_offers=json.dumps(card_strings), cards_checked=time.time())
+        if emi is not None:
+            fields["emi"] = json.dumps(emi)
+            fields["emi_checked"] = time.time()
+            seen = {tuple(x) for x in json.loads(row["emi_seen"] or "[]")} | {(b["bank"], p["tenure"]) for b in emi for p in b["nocost"]}
+            fields["emi_seen"] = json.dumps(sorted(seen))
+        if not row["category"]:
+            _g = guess_category(cur["title"] or "")
+            if _g:
+                fields["category"] = _g
+        if in_stock and cur["price"]:
+            _c = cards if cards is not None else json.loads(row["cards"] or "{}")
+            _f = best_upfront(cur["price"], _c)["amount"]
+            _fresh = row["best_final"] is not None and row["best_final_at"] and time.time() - row["best_final_at"] < 86400
+            if not _fresh or _f < row["best_final"]:     # reference = lowest final amount seen in the last 24h
+                fields["best_final"], fields["best_final_at"] = _f, time.time()
+        if in_stock:
+            fields["offer_max"] = json.dumps(update_offer_max(json.loads(row["offer_max"] or "{}"), cur["offers"], card_strings))
+        self.store.update(asin, **fields)
+        if not row["price"] or row["price"] != cur["price"] or row["in_stock"] != int(in_stock):
+            self.store.history(asin, cur["price"], in_stock)
+        if not in_stock or not events:
+            return
+        # --- gating: target price, then cool-down
+        cards_now = cards if cards is not None else json.loads(row["cards"] or "{}")
+        emi_for_best = emi if emi is not None else json.loads(row["emi"] or "[]")
+        best = best_upfront(cur["price"], cards_now, emi_for_best)
+        final_amount = best["amount"]
+        # offer-only changes alert only when they push the final amount below the best ever seen (kills flicker spam)
+        never = row["best_final"] is None
+        expired = (not never) and not (row["best_final_at"] and time.time() - row["best_final_at"] < 86400)
+        prev_best = row["best_final"]
+        improved = (not never) and (expired or final_amount <= prev_best - MIN_FINAL_DROP_INR)
+        kept = [e for e in events if e.get("src") != "card" or improved]
+        if len(kept) < len(events):
+            log(f"[quiet] {asin} card-offer change ignored: final {fmt_inr(final_amount)} not below best {fmt_inr(prev_best) if prev_best else 'n/a'}")
+        events = kept
+        if not events:
+            return
+        if REFS is not None:
+            _m = REFS.match(fields["title"] or "")
+            if _m:
+                _ref, _nm = _m
+                _val = cur["price"] if REF_COMPARE == "price" else final_amount
+                if _ref < 0.4 * cur["price"]:
+                    log(f"[ref] {asin}: reference {fmt_inr(_ref)} ({_nm}) is under 40% of the price {fmt_inr(cur['price'])} - looks like a typo in the sheet, reference ignored")
+                elif _val > _ref:
+                    log(f"[ref] {asin} no alert: {fmt_inr(_val)} > reference {fmt_inr(_ref)} ({_nm})")
                     return
-            if not target_allows(row["target_price"], final_amount):
-                t = row["target_price"]
-                log(f"[target] {asin} no alert: {fmt_inr(final_amount)} vs target {fmt_inr(t) if t else 'none (target-only mode)'}")
+            elif REF_UNMATCHED == "skip":
+                log(f"[ref] {asin} no alert: no reference price for '{(fields['title'] or '')[:50]}'")
                 return
-            # remember the last offer alert per product: the same offer/price change is sent again only after COOLDOWN (2 h)
-            sig = hashlib.md5("|".join(sorted(f"{e['kind']}:{e.get('reason', '')}" for e in events)).encode()).hexdigest()[:12]
-            key = f"{asin}|{sig}"
-            if self.store.was_sent(key):
-                log(f"[repeat] {asin} same offer already alerted in the last {COOLDOWN / 3600:g} h - not sent again")
-                return
-            emi_now = emi if emi is not None else json.loads(row["emi"] or "[]")
-            _old_banks = banks_from(json.loads(row["cards"] or "{}"), json.loads(row["emi"] or "[]"))
-            if await self.send(build_message(asin, {**cur, "title": fields["title"]}, prev_price, events, emi_now, best, cards_now, _old_banks), row["category"]):
-                self.store.mark_sent(key)
-                _base = prev_price if (prev_price and prev_price > cur["price"]) else (cur.get("mrp") or cur["price"])
-                _sc = deal_score(final_amount, cur.get("mrp"), prev_price)
-                self.store.add_alert(asin=asin, title=fields["title"], category=row["category"], at=time.time(),
-                                     kinds=",".join(sorted({e["kind"] for e in events})), price=cur["price"], previous=prev_price,
-                                     final=final_amount, mrp=cur.get("mrp"), saving=max(0.0, _base - final_amount),
-                                     pct=round(max(0.0, _base - final_amount) / _base * 100, 1) if _base else 0, score=_sc,
-                                     reason="; ".join(e["reason"] for e in events)[:400], bank=best.get("how") or "",
-                                     emi=" | ".join(best_emi_lines(emi_now, 2)))
-                self.stats["alerts"] += 1
-                log(f"ALERT sent {asin} {[e['kind'] for e in events]} {fmt_inr(final_amount)}")
+        if not target_allows(row["target_price"], final_amount):
+            t = row["target_price"]
+            log(f"[target] {asin} no alert: {fmt_inr(final_amount)} vs target {fmt_inr(t) if t else 'none (target-only mode)'}")
+            return
+        # remember the last offer alert per product: the same offer/price change is sent again only after COOLDOWN (2 h)
+        sig = hashlib.md5("|".join(sorted(f"{e['kind']}:{e.get('reason', '')}" for e in events)).encode()).hexdigest()[:12]
+        key = f"{asin}|{sig}"
+        if self.store.was_sent(key):
+            log(f"[repeat] {asin} same offer already alerted in the last {COOLDOWN / 3600:g} h - not sent again")
+            return
+        emi_now = emi if emi is not None else json.loads(row["emi"] or "[]")
+        _old_banks = banks_from(json.loads(row["cards"] or "{}"), json.loads(row["emi"] or "[]"))
+        if await self.send(build_message(asin, {**cur, "title": fields["title"]}, prev_price, events, emi_now, best, cards_now, _old_banks), row["category"]):
+            self.store.mark_sent(key)
+            _base = prev_price if (prev_price and prev_price > cur["price"]) else (cur.get("mrp") or cur["price"])
+            _sc = deal_score(final_amount, cur.get("mrp"), prev_price)
+            self.store.add_alert(asin=asin, title=fields["title"], category=row["category"], at=time.time(),
+                                 kinds=",".join(sorted({e["kind"] for e in events})), price=cur["price"], previous=prev_price,
+                                 final=final_amount, mrp=cur.get("mrp"), saving=max(0.0, _base - final_amount),
+                                 pct=round(max(0.0, _base - final_amount) / _base * 100, 1) if _base else 0, score=_sc,
+                                 reason="; ".join(e["reason"] for e in events)[:400], bank=best.get("how") or "",
+                                 emi=" | ".join(best_emi_lines(emi_now, 2)))
+            self.stats["alerts"] += 1
+            log(f"ALERT sent {asin} {[e['kind'] for e in events]} {fmt_inr(final_amount)}")
 
     async def run_forever(self) -> None:
         self.loop = asyncio.get_running_loop()

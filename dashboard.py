@@ -177,7 +177,8 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
   <div class="row" style="flex-wrap:wrap;gap:8px"><select id="acN" class="field" style="width:110px">${[1,2,3,4,5,6,7,8,9,10].map(i=>`<option value="${i}" ${i===free[0]?'selected':''}>Account ${i}${used.has(i)?' (replace)':''}</option>`).join('')}</select>
   <input id="acId" class="field grow" style="min-width:200px" placeholder="Credential ID" autocomplete="off"><input id="acSec" class="field grow" style="min-width:200px" type="password" placeholder="Credential secret" autocomplete="new-password"><input id="acTag" class="field" style="width:150px" placeholder="tag-21" maxlength="40"><input id="acVer" class="field" style="width:70px" placeholder="3.2" maxlength="5"><button class="btn pri" onclick="saveAcc()">Save account</button></div></div>`;
  const hist=(a.probes||[]).slice().reverse().slice(0,12).map(p=>`<tr><td>${new Date(p.at*1000).toLocaleString([],{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</td><td>#${p.account} <span class="mono xs mut">${esc(p.tag||'')}</span></td><td class="b">${p.tps} req/s</td><td class="mono mut">${(p.tpd_est||0).toLocaleString('en-IN')} / day</td><td class="mut xs">${(p.steps||[]).map(s=>s.per_second+'/s: '+Object.entries(s.codes).map(([c,n])=>n+'×'+c).join(' ')).join(' · ')}</td></tr>`).join('');
- $('v-api').innerHTML=`<div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+ $('v-api').innerHTML=`<div class="stats" style="grid-template-columns:repeat(5,minmax(0,1fr))">
+  <div class="stat"><div class="l">Offer / EMI page checks</div><div class="v"><button class="sw ${a.offers?'on':''}" onclick="toggleOffers(${!a.offers})" aria-label="Offer checks"></button></div><div class="s">${a.offers?'on: pages opened for offers':'OFF: API only, no page opened'}</div></div>
   <div class="stat"><div class="l">Hybrid mode</div><div class="v"><button class="sw ${a.hybrid?'on':''}" onclick="toggleHybrid(${!a.hybrid})" aria-label="Hybrid mode"></button></div><div class="s">${a.hybrid?'API checks price + stock first':'off: every product opens its page'}</div></div>
   <div class="stat"><div class="l">API calls today</div><div class="v">${(a.used||0).toLocaleString('en-IN')}</div><div class="s">of ~${(a.cap_day||0).toLocaleString('en-IN')} allowed · ${a.rate60} calls/s now${a.paced?' · <b style="color:var(--warn)">pacing '+a.paced+' s</b>':''}</div></div>
   <div class="stat"><div class="l">Page requests saved</div><div class="v" style="color:var(--ok)">${skipped.toLocaleString('en-IN')}</div><div class="s">${(k.api_same||0)} price unchanged · ${(k.api_oos||0)} out of stock</div></div>
@@ -189,6 +190,7 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
   <div class="card"><div class="pad" style="padding-bottom:6px"><h2>Measurements</h2></div><div class="tw"><table><thead><tr><th>When</th><th>Account</th><th>Limit</th><th>Daily</th><th>Steps</th></tr></thead><tbody>${hist||'<tr><td colspan="5"><div class="empty">Nothing measured yet.</div></td></tr>'}</tbody></table></div></div></div>`}
 async function saveAcc(){const r=await post('/api/creators_account',{n:+$('acN').value,id:$('acId').value,secret:$('acSec').value,tag:$('acTag').value,version:$('acVer').value});if(r.ok){toast('Account saved - '+r.accounts+' in use');$('acId').value=$('acSec').value='';document.activeElement.blur();loadApi()}else toast(r.error||'Not saved',1)}
 async function rmAcc(n){if(!confirm('Remove account '+n+'? Its lines in .env are cleared.'))return;const r=await post('/api/creators_account',{n,id:'',secret:'',tag:''});if(r.ok){toast('Account '+n+' removed');loadApi()}else toast(r.error||'Failed',1)}
+async function toggleOffers(on){if(!on&&!confirm('Switch offer / EMI page checks OFF?\nOnly price, stock and title from the Creators API are tracked. No bank or EMI offers are read, and alerts only use the offers saved earlier.'))return;const r=await post('/api/offers',{on});if(r.error||r.ok===false){toast(r.error||'Not changed',1);return}toast(on?'Offer checks ON':'API-only mode ON');loadApi()}
 async function toggleHybrid(on){const r=await post('/api/hybrid',{on});if(r.error){toast(r.error,1);return}toast('Hybrid mode '+(on?'ON':'OFF'));loadApi()}
 async function probeApi(n){const b=$('pb'+n);if(b){b.disabled=true;b.textContent='Measuring… (up to 40 s)'}try{const r=await post('/api/creators_probe',{account:n});if(r.error)toast(r.error,1);else toast('Limit measured: '+r.tps+' requests/second')}catch(e){toast('Measurement failed',1)}loadApi()}
 
@@ -449,7 +451,7 @@ def make_handler(store: Store):
                 text = str(d.get("text", ""))[:20000]
                 store.kv_set("prio_rules", text)
                 return self._json({"ok": True, "errors": _T.set_rules(text)})
-            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account"):
+            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account", "/api/offers"):
                 if self.headers.get("X-Radar") != "1":      # a plain cross-site form cannot set this header
                     return self._json({"error": "forbidden"}, 403)
                 eng = _T.ENGINE
@@ -470,6 +472,8 @@ def make_handler(store: Store):
                     if self.path == "/api/creators_account":
                         return self._json(eng.creators_account_set(int(d.get("n") or 0), str(d.get("id", "")), str(d.get("secret", "")),
                                                                    str(d.get("tag", "")), str(d.get("version", ""))))
+                    if self.path == "/api/offers":
+                        return self._json({"ok": True, "on": eng.offers_set(bool(d.get("on")))})
                     if self.path == "/api/hybrid":
                         return self._json({"ok": True, "on": eng.hybrid_set(bool(d.get("on")))})
                     return self._json(call(eng.api_probe(int(d.get("account") or 1)), 120))
