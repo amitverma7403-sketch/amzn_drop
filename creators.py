@@ -17,12 +17,13 @@ LINKS: product_link() ALWAYS uses ONE tag for every product, whatever account fe
 """
 import asyncio
 import collections
+import datetime
 import time
 from typing import Any, Dict, List, Optional
 
 import httpx
 
-from common import env, env_f, log
+from common import IST, env, env_f, log
 
 BASE = "https://www.amazon.in"
 API_HOST = "https://creatorsapi.amazon"
@@ -66,6 +67,21 @@ class Account:
 
     def label(self) -> str:
         return f"account {self.n} ({self.tag})"
+
+
+def day_info(now: Optional[float] = None) -> Any:
+    """The quota day, in Indian time: (day label, seconds since the day began, epoch when it ends). It begins at CREATORS_RESET_AT (default 00:00 IST).
+    The server's own time zone is NOT used (a German server would otherwise start the day at 04:30 IST)."""
+    now = now or time.time()
+    dt = datetime.datetime.fromtimestamp(now, IST)
+    try:
+        hh, mm = (int(x) for x in env("CREATORS_RESET_AT", "00:00").split(":"))
+    except ValueError:
+        hh, mm = 0, 0
+    start = dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if start > dt:
+        start -= datetime.timedelta(days=1)
+    return start.strftime("%Y-%m-%d"), (dt - start).total_seconds(), (start + datetime.timedelta(days=1)).timestamp()
 
 
 def _placeholder(v: str) -> bool:
@@ -136,7 +152,7 @@ class CreatorsClient:
 
     def _count(self, a: Account, code: int) -> None:
         a.calls += 1
-        today = time.strftime("%Y-%m-%d")
+        today = day_info()[0]
         if a.day != today:
             a.day, a.calls_today, a.r429_today = today, 0, 0
         a.calls_today += 1
@@ -156,7 +172,7 @@ class CreatorsClient:
         return live * env_f("CREATORS_DAILY_CAP", 8640) * 0.95
 
     def used_today(self) -> int:
-        today = time.strftime("%Y-%m-%d")
+        today = day_info()[0]
         return sum(a.calls_today for a in self.accounts if a.day == today)
 
     def quota(self) -> Dict[str, Any]:
@@ -164,8 +180,7 @@ class CreatorsClient:
         now = time.time()
         cap = int(len(self.active()) * env_f("CREATORS_DAILY_CAP", 8640))
         used = self.used_today()
-        lt = time.localtime(now)
-        day_end = now + (86400 - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec))
+        day_end = day_info(now)[2]
         recent = sum(1 for t in self._recent if t >= now - 900)
         per_s = recent / 900.0
         left = max(0, cap - used)
@@ -179,19 +194,18 @@ class CreatorsClient:
         cap = self.daily_cap()
         if cap <= 0:
             return 0.0
-        t = time.localtime()
-        elapsed = t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec
+        elapsed = day_info()[1]
         allowed = cap * elapsed / 86400 + min(500.0, cap * 0.05)
         used = self.used_today()
         return 0.0 if used < allowed else (used - allowed) / cap * 86400 + 1
 
     def save_state(self) -> Dict[str, Any]:
-        today = time.strftime("%Y-%m-%d")
+        today = day_info()[0]
         return {"day": today, "calls": {str(a.n): a.calls_today for a in self.accounts if a.day == today}}
 
     def load_state(self, st: Dict[str, Any]) -> None:
         """After a restart the day's counters continue instead of starting from 0."""
-        today = time.strftime("%Y-%m-%d")
+        today = day_info()[0]
         if not st or st.get("day") != today:
             return
         for a in self.accounts:
@@ -206,8 +220,8 @@ class CreatorsClient:
 
     def stats(self) -> List[Dict[str, Any]]:
         now = time.time()
-        return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "paused": a.paused, "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "cap": int(env_f("CREATORS_DAILY_CAP", 8640)), "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
-                 "r429_today": a.r429_today if a.day == time.strftime("%Y-%m-%d") else 0, "resting_s": max(0, int(a.rest_until - now)), "fails": a.fails} for a in self.accounts]
+        return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "paused": a.paused, "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "cap": int(env_f("CREATORS_DAILY_CAP", 8640)), "calls_today": a.calls_today if a.day == day_info()[0] else 0,
+                 "r429_today": a.r429_today if a.day == day_info()[0] else 0, "resting_s": max(0, int(a.rest_until - now)), "fails": a.fails} for a in self.accounts]
 
     async def probe(self, a: Account, asin: str, max_tps: int = 10, seconds: int = 2) -> Dict[str, Any]:
         """Measure what this account may send per second RIGHT NOW: for r = 1, 2, 3 ... send r requests every second for `seconds` seconds.

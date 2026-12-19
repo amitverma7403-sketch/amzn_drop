@@ -1490,8 +1490,8 @@ class Engine:
         """Once a day at FORCE_RECHECK_AT: P0 + P1 products are re-checked in full. The first start only notes today's date."""
         if FORCE_RECHECK_AT.lower() in ("off", "no", "0", ""):
             return
-        now = time.localtime()
-        today = time.strftime("%Y-%m-%d", now)
+        now = datetime.datetime.now(IST)          # Indian time, whatever time zone the server is set to
+        today = now.strftime("%Y-%m-%d")
         try:
             hh, mm = (int(x) for x in FORCE_RECHECK_AT.split(":"))
         except ValueError:
@@ -1502,7 +1502,7 @@ class Engine:
         if last is None:
             self.store.kv_set("force_last", today)
             return
-        if (now.tm_hour, now.tm_min) >= (hh, mm):
+        if (now.hour, now.minute) >= (hh, mm):
             n = self.store.force_recheck(FORCE_TIERS)
             self.store.kv_set("force_last", today)
             log(f"[force] {FORCE_RECHECK_AT} recheck: {n} products of {'+'.join(FORCE_TIERS)} are being checked in full now")
@@ -1637,7 +1637,7 @@ class Engine:
         if time.time() - self._quota_log >= 600:
             self._quota_log = time.time()
             q = cli.quota()
-            when = ("at the pace of the last 15 min the quota is used up around " + time.strftime("%H:%M", time.localtime(q["exhaust_at"]))) if q["exhaust_at"] else "at this pace it lasts until the day ends"
+            when = ("at the pace of the last 15 min the quota is used up around " + datetime.datetime.fromtimestamp(q["exhaust_at"], IST).strftime("%H:%M")) if q["exhaust_at"] else "at this pace it lasts until the day ends"
             log(f"[api] quota today: {q['used']:,} of {q['cap']:,} calls used ({q['pct']}%), {q['left']:,} left | {q['per_min']} calls/min | {when}")
         try:
             self.store.kv_set("creators_day", json.dumps(cli.save_state()))
