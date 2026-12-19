@@ -286,7 +286,7 @@ class CreatorsClient:
             await asyncio.sleep(wait)
         return a
 
-    async def get_items(self, asins: List[str], resources: Optional[List[str]] = None) -> Dict[str, Any]:
+    async def get_items(self, asins: List[str], resources: Optional[List[str]] = None, used: Optional[List[int]] = None) -> Dict[str, Any]:
         errors: List[str] = []
         for _ in range(len(self.accounts) + 1):
             a = await self._pick()
@@ -307,6 +307,8 @@ class CreatorsClient:
             self._count(a, r.status_code)
             if r.status_code == 200:
                 self.last_account = a
+                if used is not None:
+                    used.append(a.n)
                 return r.json()
             msg = f"{a.label()}: HTTP {r.status_code}: {r.text[:300]}"
             if r.status_code == 429:

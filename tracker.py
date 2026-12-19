@@ -1545,10 +1545,11 @@ class Engine:
         done: set = set()
         c0 = {k: STATE.get(k, 0) for k in ("api_same", "api_oos", "api_full", "api_calls")}
         ap0 = STATE.get("api_applied", 0)
+        acc_used: List[int] = []
 
         async def one(group: List[sqlite3.Row]) -> None:
             try:
-                raw = await cli.get_items([r["asin"] for r in group])
+                raw = await cli.get_items([r["asin"] for r in group], used=acc_used)
             except Exception as e:  # noqa: BLE001
                 if api_only:
                     done.update(r["asin"] for r in group)       # API-only: never fall back to the pages - the products stay due and are retried
@@ -1616,10 +1617,11 @@ class Engine:
             self.store.kv_set("creators_day", json.dumps(cli.save_state()))
         except Exception:  # noqa: BLE001
             pass
+        who = ", ".join(f"account {n} x{acc_used.count(n)}" for n in sorted(set(acc_used))) or "none"
         if api_only:
-            log(f"[api-only] {len(rows)} products in {d['api_calls']} API call(s): {STATE.get('api_applied', 0) - ap0} updated, no product page opened")
+            log(f"[api-only] {len(rows)} products in {d['api_calls']} API call(s) [{who}]: {STATE.get('api_applied', 0) - ap0} updated, no product page opened")
             return []
-        log(f"[api] {len(rows)} products in {d['api_calls']} API call(s): {len(done)} need no page request "
+        log(f"[api] {len(rows)} products in {d['api_calls']} API call(s) [{who}]: {len(done)} need no page request "
             f"({d['api_same']} price unchanged, {d['api_oos']} out of stock) | {len(rows) - len(done)} go on to the page check")
         return [r for r in rows if r["asin"] not in done]
 
