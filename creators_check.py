@@ -39,6 +39,9 @@ async def main() -> None:
     asin = next((x for x in args if re.fullmatch(r"[A-Z0-9]{10}", x.upper())), "B0GL867NV5").upper()
     if only:
         accs = [a for a in accs if a.n == only]
+    if only and not accs:
+        print(f"Account {only} is not set up (see the slot list above), so there is nothing to test. Add it in the dashboard: API & limit -> Add or change an account.")
+        return
     if not accs:
         print("No usable account. CREATORS_1_ID / _SECRET / _TAG must all be filled (not empty, not ...).")
         for n in range(1, C.MAX_ACCOUNTS + 1):
