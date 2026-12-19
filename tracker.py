@@ -705,6 +705,19 @@ class Store:
                 rows = self.db.execute("SELECT * FROM admin_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [{"id": r["id"], "ts": r["ts"], "actor": r["actor"], "action": r["action"], "detail": r["detail"]} for r in rows]
 
+    def price_cleanup(self) -> int:
+        """Mobiles and laptops: remove what the crawler added that is cheaper than the category minimum (accessories, spares).
+        Products you added yourself and products whose price is not known yet are never removed."""
+        n = 0
+        for cat in ("mobiles", "laptops"):
+            lo = CAT_DEFS[cat]["min_price"]
+            with self.lock:
+                ids = [r[0] for r in self.db.execute("SELECT asin FROM products WHERE source='auto' AND category=? AND COALESCE(price,list_price) IS NOT NULL AND COALESCE(price,list_price)<?", (cat, lo))]
+            n += self.bulk(ids, "remove") if ids else 0
+        if n:
+            self.audit("Auto cleanup", f"{n} cheap mobiles/laptops removed (minimum price rule)", "system")
+        return n
+
     # ---- manual category filters (your own rules, saved per category) ----
     def filters_load(self) -> None:
         try:
@@ -1634,6 +1647,9 @@ class Engine:
 
     def load_rules(self) -> None:
         self.store.filters_load()
+        n = self.store.price_cleanup()
+        if n:
+            log(f"[cleanup] removed {n} crawler-added mobiles/laptops cheaper than the minimum price (MIN_PRICE_MOBILES / MIN_PRICE_LAPTOPS)")
         text = self.store.kv_get("prio_rules")
         if text is None:
             text = DEFAULT_RULES

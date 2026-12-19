@@ -21,6 +21,13 @@ One line per category:
 import re
 from typing import Any, Dict, List, Optional
 
+from common import env_f
+
+# the cheapest product kept per category (rupees). Anything cheaper found by a crawl is ignored, and cheaper crawler-added ones are removed at start.
+# Change in .env: MIN_PRICE_MOBILES=9000  MIN_PRICE_LAPTOPS=12000
+MIN_PRICE_MOBILES = env_f("MIN_PRICE_MOBILES", 9000)
+MIN_PRICE_LAPTOPS = env_f("MIN_PRICE_LAPTOPS", 12000)
+
 # ----------------------------------------------------------------------------- price band sets (rupees)
 BAND_MOBILES = [(0, 7000), (7000, 10000), (10000, 13000), (13000, 16000), (16000, 20000), (20000, 25000), (25000, 30000),
                 (30000, 40000), (40000, 60000), (60000, 100000), (100000, 400000)]
@@ -49,9 +56,9 @@ def C(key: str, name: str, prompts: List[str], min_price: float = 0, must: Optio
 
 
 # ============================================================================= ELECTRONICS
-C("mobiles", "Mobiles", ["smartphone", "5g mobile phone"], 3000, r"\b\d+\s?GB\b", "electronics", True, BAND_MOBILES, BRAND_MOBILES,
+C("mobiles", "Mobiles", ["smartphone", "5g mobile phone"], MIN_PRICE_MOBILES, r"\b\d+\s?GB\b", "electronics", True, BAND_MOBILES, BRAND_MOBILES,
   r"smartphone|\b5G\b|\b\d+\s?GB\b", "Electronics")
-C("laptops", "Laptops", ["laptop", "gaming laptop", "macbook"], 12000, r"laptop|notebook|macbook|chromebook", "computers", True, BAND_LAPTOPS, BRAND_LAPTOPS,
+C("laptops", "Laptops", ["laptop", "gaming laptop", "macbook"], MIN_PRICE_LAPTOPS, r"laptop|notebook|macbook|chromebook", "computers", True, BAND_LAPTOPS, BRAND_LAPTOPS,
   r"laptop|notebook|macbook|chromebook", "Electronics")
 C("tvs", "TVs", ["smart tv", "led tv 4k"], 4000, r"\bTV\b|television", "electronics", True, BAND_TVS, BRAND_TVS, r"\bTV\b|television", "Electronics")
 C("tablets", "Tablets", ["tablet", "ipad"], 3000, r"tablet|\btab\b|ipad", "electronics", True, None, None, r"\btablet\b|ipad|\btab\b", "Electronics")
