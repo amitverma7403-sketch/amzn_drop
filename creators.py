@@ -32,7 +32,12 @@ DEFAULT_TOKEN_URL = {"3.1": "https://api.amazon.com/auth/o2/token",
                      "3.3": "https://api.amazon.co.jp/auth/o2/token"}
 RESOURCES = ["itemInfo.title", "offersV2.listings.price", "offersV2.listings.availability",
              "offersV2.listings.isBuyBoxWinner", "offersV2.listings.dealDetails"]
+SEARCH_RESOURCES = ["itemInfo.title", "offersV2.listings.price", "offersV2.listings.isBuyBoxWinner", "offersV2.listings.availability"]
 MAX_ACCOUNTS = 10
+
+
+class NoResults(Exception):
+    """SearchItems found nothing (more) for this search."""
 
 
 def ci_get(d: Any, *path: str) -> Any:
@@ -335,6 +340,27 @@ class CreatorsClient:
         return a
 
     async def get_items(self, asins: List[str], resources: Optional[List[str]] = None, used: Optional[List[int]] = None) -> Dict[str, Any]:
+        return await self._request("getItems", {"itemIds": asins[:10], "itemIdType": "ASIN", "resources": resources or RESOURCES}, used)
+
+    async def search_items(self, keywords: str, page: int = 1, min_price: Optional[int] = None, max_price: Optional[int] = None,
+                           sort_by: Optional[str] = None, search_index: Optional[str] = None, browse_node: Optional[str] = None,
+                           used: Optional[List[int]] = None) -> Dict[str, Any]:
+        """SearchItems: 10 products per call, ItemPage 1..10. Prices are in the smallest unit (paise), like the docs say.
+        Raises NoResults when Amazon has nothing more for this search (HTTP 404 ResourceNotFound)."""
+        body: Dict[str, Any] = {"keywords": keywords, "itemCount": 10, "itemPage": max(1, min(10, int(page))), "resources": SEARCH_RESOURCES}
+        if min_price:
+            body["minPrice"] = int(min_price)
+        if max_price:
+            body["maxPrice"] = int(max_price)
+        if sort_by:
+            body["sortBy"] = sort_by
+        if search_index:
+            body["searchIndex"] = search_index
+        if browse_node:
+            body["browseNodeId"] = str(browse_node)
+        return await self._request("searchItems", body, used)
+
+    async def _request(self, op: str, body: Dict[str, Any], used: Optional[List[int]] = None) -> Dict[str, Any]:
         errors: List[str] = []
         for _ in range(len(self.accounts) + 1):
             a = await self._pick()
@@ -348,9 +374,8 @@ class CreatorsClient:
                 log(f"[creators] {a.label()} resting 30 min: {e}")
                 continue
             auth = f"Bearer {tok}" + ("" if a.version.startswith("3") else f", Version {a.version}")
-            payload = {"itemIds": asins[:10], "itemIdType": "ASIN", "resources": resources or RESOURCES,
-                       "partnerTag": a.tag, "marketplace": a.marketplace}
-            r = await self.http.post(API_HOST + "/catalog/v1/getItems", json=payload,
+            payload = dict(body, partnerTag=a.tag, marketplace=a.marketplace)
+            r = await self.http.post(API_HOST + "/catalog/v1/" + op, json=payload,
                                      headers={"Authorization": auth, "Content-Type": "application/json", "x-marketplace": a.marketplace})
             self._count(a, r.status_code)
             if r.status_code == 200:
@@ -376,7 +401,10 @@ class CreatorsClient:
                 errors.append(msg)
                 log(f"[creators] {a.label()} refused ({r.status_code}) - resting 30 min")
                 continue
-            raise RuntimeError("getItems " + msg)       # 400 etc.: the request itself is wrong, another account would say the same
+            if op == "searchItems" and r.status_code == 404:
+                a.consec429, a.probation = 0, False
+                raise NoResults(r.text[:120])
+            raise RuntimeError(op + " " + msg)       # 400 etc.: the request itself is wrong, another account would say the same
         raise RuntimeError("no account could answer: " + "; ".join(errors))
 
     async def close(self) -> None:
@@ -384,8 +412,9 @@ class CreatorsClient:
 
 
 def parse_items(resp: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """-> {asin: {title, price, mrp, seller, av_type, av_max, in_stock, deal}}  (None where the API did not send a field)"""
-    items = ci_get(resp, "itemsResult", "items")
+    """-> {asin: {title, price, mrp, seller, av_type, av_max, in_stock, deal}}  (None where the API did not send a field).
+    Works for getItems (itemsResult) and searchItems (searchResult) answers."""
+    items = ci_get(resp, "itemsResult", "items") or ci_get(resp, "searchResult", "items")
     out: Dict[str, Dict[str, Any]] = {}
     for it in items if isinstance(items, list) else []:
         asin = ci_get(it, "asin")

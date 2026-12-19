@@ -147,3 +147,9 @@ Every setting is explained in `.env.example`.
 Commands (also buttons): `/report /quota /logs /errors /pause /resume /proxycheck /status /restart /stop /startservice`.
 Restart and stop ask for a confirmation tap. Only the ids in `ADMIN_CHAT_ID` are answered; log lines are masked (proxy passwords, tokens).
 The report shows the check limit left, API errors, errors opening Amazon, and new-offer / unchanged / ALL product counts.
+
+## Finding all mobiles with the API search
+
+Dashboard -> Watchlist -> Crawl -> type `mobiles` (or `all`). With a Creators API account set, the crawl uses `SearchItems`
+(10 products per call, ItemPage 1-10) over the price bands and brands in `categories.py`, so it does not touch Amazon search pages.
+Each search call uses the same daily limit as price checks, so it stops when `DISCOVER_API_RESERVE` (30%) of the day's limit is left.

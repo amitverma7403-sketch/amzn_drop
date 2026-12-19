@@ -79,6 +79,8 @@ DISCOVER_ON = False   # crawling is manual only (dashboard buttons / CLI)
 DISCOVER_CATS = [c.strip().lower() for c in env("DISCOVER_CATEGORIES", "mobiles,laptops,tvs").split(",") if c.strip()]
 DISCOVER_PAGES = int(env_f("DISCOVER_MAX_PAGES", 7))           # Amazon stops at ~7 pages per search
 DISCOVER_DELAY = env_f("DISCOVER_DELAY_SECONDS", 2.5)
+DISCOVER_VIA_API = (os.environ.get("DISCOVER_VIA_API") or env("DISCOVER_VIA_API") or "auto").lower()   # auto = use the Creators API search when an account is set; off = old page crawl
+DISCOVER_API_RESERVE = env_f("DISCOVER_API_RESERVE", 0.3)     # the search stops when only this share of today's API limit is left (the rest is for price checks)
 DISCOVER_NOTIFY = env("DISCOVER_NOTIFY_NEW", "false").lower() in ("1", "true", "yes")
 AUTO_CHECK_MIN = env_f("AUTO_CHECK_MINUTES", 20)               # (legacy, unused: priorities below decide how often a product is checked)
 # Priority tiers (same idea as the Flipkart engine): each product is checked once per its tier's interval, most important first.
@@ -2237,8 +2239,75 @@ class Discoverer:
         r = await self.http.get(url)
         return r
 
+    def api_ready(self) -> bool:
+        if DISCOVER_VIA_API == "off":
+            return False
+        try:
+            return bool(self.eng._creators().active())
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def crawl_api(self, cat: Optional[str], fresh: bool, dry: bool, max_requests: int, kw: Optional[str]) -> Dict[str, Any]:
+        """Search through the Creators API (SearchItems): 10 products per call, up to 10 pages per search, no page scraping, no blocks.
+        The same plan as the page crawl (keywords x price bands x brands) is used, so 'all mobiles' = every band and brand."""
+        import creators as CR
+        cl = self.eng._creators()
+        label = cat or f"keyword '{kw}'"
+        seen: Dict[str, Dict[str, Any]] = {}
+        new_items: List[Dict[str, Any]] = []
+        reqs = 0
+        unit = 100                                    # prices to the API in paise; flipped to 1 if the answers show the unit is wrong
+        d = CAT_DEFS.get(cat or "")
+        index = "Electronics" if (d and d["dept"] == "electronics") else None
+
+        def result() -> Dict[str, Any]:
+            return {"requests": reqs, "found": len(seen), "new": new_items, "items": list(seen.values()), "via": "api"}
+        for step in crawl_plan(cat, fresh, kw):
+            band = step["band"]
+            for page in range(1, min(step["pages"], 10) + 1):
+                if reqs >= max_requests or STATE["discover"].get("stop"):
+                    return result()
+                if cl.daily_cap() and cl.used_today() >= cl.daily_cap() * (1 - DISCOVER_API_RESERVE):
+                    log(f"[discover] search paused: {DISCOVER_API_RESERVE:.0%} of today's API limit is kept for price checks. Run it again after the day resets")
+                    STATE["discover"]["last"] = "stopped to keep part of today's API limit for price checks"
+                    return result()
+                lo, hi = (band if band else (None, None))
+                for attempt in (0, 1):
+                    try:
+                        resp = await cl.search_items(step["kw"], page, int(lo * unit) if lo else None, int(hi * unit) if hi else None,
+                                                     "NewestArrivals" if step["newest"] else None, index)
+                    except CR.NoResults:
+                        resp = None
+                    except Exception as e:  # noqa: BLE001
+                        log(f"[discover] API search failed ({label}, page {page}): {str(e)[:160]}")
+                        STATE["discover"]["last"] = f"API search error: {str(e)[:100]}"
+                        await asyncio.sleep(5)
+                        return result()
+                    reqs += 1
+                    items = CR.parse_items(resp) if resp else {}
+                    prices = [v["price"] for v in items.values() if v["price"]]
+                    if attempt == 0 and band and prices and len(prices) >= 3 and unit == 100 and all(pr > hi * 20 or pr < max(lo, 1) / 20 for pr in prices):
+                        unit = 1
+                        log("[discover] the API answered with prices far outside the price band - sending prices in rupees instead of paise and retrying")
+                        continue
+                    break
+                if not items:
+                    break
+                for asin, v in items.items():
+                    it = {"asin": asin, "title": v["title"] or "", "price": v["price"], "mrp": v["mrp"]}
+                    if asin in seen or not keep_item(cat, it):
+                        continue
+                    seen[asin] = it
+                    if not dry and self.eng.store.add_discovered(asin, cat or guess_category(it["title"]) or "other", it["title"], it["price"], it["mrp"]):
+                        new_items.append(it)
+                if len(items) < 10:
+                    break
+        return result()
+
     async def crawl(self, cat: Optional[str], fresh: bool = False, dry: bool = False, max_requests: int = 10_000,
                     save_first: Optional[str] = None, kw: Optional[str] = None) -> Dict[str, Any]:
+        if not save_first and self.api_ready():
+            return await self.crawl_api(cat, fresh, dry, max_requests, kw)
         label = cat or f"keyword '{kw}'"
         seen: Dict[str, Dict[str, Any]] = {}
         new_items: List[Dict[str, Any]] = []
@@ -2321,8 +2390,8 @@ class Discoverer:
                     continue
                 n = len(res["new"])
                 total_new += n
-                msg = f"{label} ({n_job}/{len(jobs)}): {res['requests']} requests, {res['found']} products seen, {n} new"
-                if res["requests"] and not res["found"]:
+                msg = f"{label} ({n_job}/{len(jobs)}): {res['requests']} {'API search calls' if res.get('via') == 'api' else 'requests'}, {res['found']} products seen, {n} new"
+                if res["requests"] and not res["found"] and res.get("via") != "api":
                     msg += " - Amazon is blocking search pages; use 'discover --from-file' with pages saved from your browser"
                 STATE["discover"].update(last=msg, last_at=time.time(), new_total=STATE["discover"]["new_total"] + n)
                 log("[discover] " + msg)
