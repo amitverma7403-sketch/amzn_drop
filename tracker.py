@@ -468,7 +468,7 @@ def report_data(store: "Store") -> Dict[str, Any]:
     ft = STATE.get("first_try", 0)
     return {"now": now, "uptime": int(now - STATE["started"]), "paused": bool(STATE["paused"]), "total": total, "never": never, "checked_1h": h1, "checked_24h": h24, "out_of_stock": oos,
             "tiers": {k: v for k, v in ps.items()}, "waiting": sum(v["waiting"] for v in ps.values()),
-            "cycle": store.cycle_info(total, now - STATE["started"]), "alerts_total": store.alert_count(), "alerts_1h": store.alerts_since(now - 3600), "alerts_24h": store.alerts_since(now - 86400),
+            "cycle": store.walk_info(total, now - STATE["started"]), "alerts_total": store.alert_count(), "alerts_1h": store.alerts_since(now - 3600), "alerts_24h": store.alerts_since(now - 86400),
             "api": {"hybrid": HYBRID, "offers": OFFER_CHECK, "quota": ci.get("quota"), "accounts": ci.get("accounts", []), "counters": ci.get("counters", {}),
                     "last_error": ci.get("last_error", ""), "paced": ci.get("paced", 0)},
             "amazon": {"blocked": STATE.get("blocked", 0), "errors": STATE.get("errors", 0), "checks": STATE.get("checks", 0), "ok": STATE.get("ok", 0),
@@ -728,7 +728,7 @@ class Store:
             if fields.get("last_checked"):
                 self.checklog.append(time.time())     # one entry per product check: used for 'cycles per hour' in the report
 
-    def cycle_info(self, total: int, uptime: float) -> Dict[str, Any]:
+    def walk_info(self, total: int, uptime: float) -> Dict[str, Any]:
         """How fast the whole list is being walked: checks in the last hour, full cycles (= every product once) and how long one takes."""
         now = time.time()
         win = max(60.0, min(3600.0, float(uptime)))
