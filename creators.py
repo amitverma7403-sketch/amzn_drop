@@ -80,7 +80,10 @@ def load_accounts() -> List[Account]:
         clean = lambda v: (v or "").strip().strip("\"'").strip()      # noqa: E731  (a value pasted with quotes or a trailing space still works)
         cid, sec, tag = clean(env(f"CREATORS_{n}_ID")), clean(env(f"CREATORS_{n}_SECRET")), clean(env(f"CREATORS_{n}_TAG"))
         if n == 1:       # old single-account names
-            cid, sec, tag = cid or env("CREATORS_CREDENTIAL_ID"), sec or env("CREATORS_CREDENTIAL_SECRET"), tag or env("CREATORS_PARTNER_TAG")
+            old = lambda k: clean(env(k))      # noqa: E731
+            cid = cid if cid and not _placeholder(cid) else old("CREATORS_CREDENTIAL_ID")       # a "..." in the new name must not hide the real value in the old one
+            sec = sec if sec and not _placeholder(sec) else old("CREATORS_CREDENTIAL_SECRET")
+            tag = tag if tag and not _placeholder(tag) else old("CREATORS_PARTNER_TAG")
         if not (cid and sec and tag) or any(_placeholder(x) for x in (cid, sec, tag)):
             if cid or sec or tag:
                 bad = [k for k, v in (("ID", cid), ("SECRET", sec), ("TAG", tag)) if _placeholder(v)]
