@@ -1505,6 +1505,7 @@ class Engine:
         if self.creators is None:
             import creators as CR
             self.creators = CR.CreatorsClient(self._mock)
+            log("[creators] accounts loaded: " + (", ".join(f"{a.n} ({a.tag})" for a in self.creators.accounts) or "NONE - fill CREATORS_1_ID / _SECRET / _TAG in .env or the dashboard"))
             try:
                 self.creators.load_state(json.loads(self.store.kv_get("creators_day") or "{}"))
             except Exception:  # noqa: BLE001

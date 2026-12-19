@@ -13,8 +13,30 @@ import creators as C
 from common import env
 
 
+def slot_report() -> None:
+    print("Slots in .env (secrets are never printed):")
+    for n in range(1, C.MAX_ACCOUNTS + 1):
+        vals = {k: (env(f"CREATORS_{n}_{k}") or "").strip().strip("\"'") for k in ("ID", "SECRET", "TAG")}
+        if n == 1:
+            vals["ID"] = vals["ID"] if vals["ID"] and not C._placeholder(vals["ID"]) else (env("CREATORS_CREDENTIAL_ID") or "").strip().strip("\"'")
+            vals["SECRET"] = vals["SECRET"] if vals["SECRET"] and not C._placeholder(vals["SECRET"]) else (env("CREATORS_CREDENTIAL_SECRET") or "").strip().strip("\"'")
+            vals["TAG"] = vals["TAG"] if vals["TAG"] and not C._placeholder(vals["TAG"]) else (env("CREATORS_PARTNER_TAG") or "").strip().strip("\"'")
+        if not any(vals.values()):
+            if n <= 3:
+                print(f"  slot {n}: not set")
+            continue
+        bad = [k for k, v in vals.items() if C._placeholder(v)]
+        state = "READY" if not bad else "NOT USED - " + ", ".join(bad) + " empty or placeholder"
+        print(f"  slot {n}: ID {len(vals['ID'])} chars, SECRET {len(vals['SECRET'])} chars, TAG '{vals['TAG']}'  -> {state}")
+    print()
+
+
 async def main() -> None:
+    slot_report()
     accs = C.load_accounts()
+    only = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 0
+    if only:
+        accs = [a for a in accs if a.n == only]
     if not accs:
         print("No usable account. CREATORS_1_ID / _SECRET / _TAG must all be filled (not empty, not ...).")
         for n in range(1, C.MAX_ACCOUNTS + 1):
