@@ -151,6 +151,20 @@ class CreatorsClient:
         today = time.strftime("%Y-%m-%d")
         return sum(a.calls_today for a in self.accounts if a.day == today)
 
+    def quota(self) -> Dict[str, Any]:
+        """Today's quota in numbers: used / left / percent, and when it would be used up at the pace of the last 15 minutes."""
+        now = time.time()
+        cap = int(len(self.accounts) * env_f("CREATORS_DAILY_CAP", 8640))
+        used = self.used_today()
+        lt = time.localtime(now)
+        day_end = now + (86400 - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec))
+        recent = sum(1 for t in self._recent if t >= now - 900)
+        per_s = recent / 900.0
+        left = max(0, cap - used)
+        exhaust = now + left / per_s if per_s > 0 and left > 0 else None
+        return {"cap": cap, "used": used, "left": left, "pct": round(used / cap * 100, 1) if cap else 0.0, "per_min": round(per_s * 60, 1),
+                "exhaust_at": exhaust if exhaust and exhaust < day_end else None, "day_end": day_end, "exhausted": bool(cap and left == 0)}
+
     def budget_wait(self) -> float:
         """0 if we are within today's budget, else the seconds until the day has 'caught up' with what was used. The budget is spread over the
         whole day (plus a small reserve for bursts) so the quota is not gone by noon."""

@@ -998,6 +998,7 @@ class Engine:
         self._api_off_until = 0.0
         self._fill_since = 0.0
         self._pace_log = 0.0
+        self._quota_log = 0.0
         self._api_fail = 0
         self._screen_fail = 0
         self._screen_off_until = 0.0
@@ -1614,6 +1615,11 @@ class Engine:
         groups = [rows[i:i + 10] for i in range(0, len(rows), 10)]
         await asyncio.gather(*(one(g) for g in groups))
         d = {k: STATE.get(k, 0) - c0[k] for k in c0}
+        if time.time() - self._quota_log >= 600:
+            self._quota_log = time.time()
+            q = cli.quota()
+            when = ("at the pace of the last 15 min the quota is used up around " + time.strftime("%H:%M", time.localtime(q["exhaust_at"]))) if q["exhaust_at"] else "at this pace it lasts until the day ends"
+            log(f"[api] quota today: {q['used']:,} of {q['cap']:,} calls used ({q['pct']}%), {q['left']:,} left | {q['per_min']} calls/min | {when}")
         try:
             self.store.kv_set("creators_day", json.dumps(cli.save_state()))
         except Exception:  # noqa: BLE001
@@ -1654,6 +1660,7 @@ class Engine:
             out["accounts"] = cli.stats()
             out["rate60"] = cli.rate60()
             out["used"], out["cap_day"] = cli.used_today(), int(cli.daily_cap())
+            out["quota"] = cli.quota()
         except Exception as e:  # noqa: BLE001
             out["last_error"] = f"{type(e).__name__}: {e}"
         return out
