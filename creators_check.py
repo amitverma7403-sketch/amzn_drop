@@ -1,5 +1,5 @@
 """
-creators_check.py - why does the Creators API say no?  python3 creators_check.py
+creators_check.py - why does the Creators API say no?  python3 creators_check.py [account number] [ASIN]
 Shows each account as the program reads it (secrets are NEVER printed, only their length), then asks Amazon for a token on every
 region and makes one real GetItems call. Read-only.
 """
@@ -34,7 +34,9 @@ def slot_report() -> None:
 async def main() -> None:
     slot_report()
     accs = C.load_accounts()
-    only = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 0
+    args = sys.argv[1:]
+    only = next((int(x) for x in args if x.isdigit() and len(x) <= 2), 0)          # a small number = which account
+    asin = next((x for x in args if re.fullmatch(r"[A-Z0-9]{10}", x.upper())), "B0GL867NV5").upper()
     if only:
         accs = [a for a in accs if a.n == only]
     if not accs:
@@ -43,7 +45,6 @@ async def main() -> None:
             if env(f"CREATORS_{n}_ID") or env(f"CREATORS_{n}_SECRET") or env(f"CREATORS_{n}_TAG"):
                 print(f"  slot {n}: ID {len(env(f'CREATORS_{n}_ID'))} chars, SECRET {len(env(f'CREATORS_{n}_SECRET'))} chars, TAG '{env(f'CREATORS_{n}_TAG')}'")
         return
-    asin = sys.argv[1] if len(sys.argv) > 1 else "B0GL867NV5"
     async with httpx.AsyncClient(timeout=30) as http:
         for a in accs:
             raw_id = env(f"CREATORS_{a.n}_ID")
