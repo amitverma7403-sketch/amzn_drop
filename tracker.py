@@ -1364,6 +1364,22 @@ class Engine:
         return {"configured": bool(PROXY_SAVED or self._pool_saved), "on": bool(PROXY or self.pool), "url": masked,
                 "list": len(self._pool_saved.entries) if self._pool_saved else 0}
 
+    async def set_proxy_url(self, url: str) -> Dict[str, Any]:
+        """New proxy address from the dashboard (empty = remove it). Saved in .env as PROXY_URL and used from the next request, no restart."""
+        global PROXY_SAVED
+        url = (url or "").strip().strip("\"'")
+        if url:
+            try:
+                u = httpx.URL(url)
+            except Exception:  # noqa: BLE001
+                raise ValueError("that is not a proxy address - write it like http://user:password@host:port")
+            if u.scheme not in ("http", "https", "socks5", "socks5h") or not u.host or not u.port:
+                raise ValueError("write it like http://user:password@host:port (the scheme, host and port are needed)")
+        PROXY_SAVED = url or None
+        env_set("PROXY_URL", url)
+        log(f"[control] proxy address {'changed' if url else 'removed'} from the dashboard" + (f" (host {httpx.URL(url).host}:{httpx.URL(url).port})" if url else ""))
+        return await self.set_proxy(bool(url))          # saving an address also switches the proxy on
+
     async def set_proxy(self, on: bool) -> Dict[str, Any]:
         """Proxy ON/OFF without a restart: a fresh client is swapped in (requests already on their way finish on the old one)."""
         global PROXY, PROXY_ON

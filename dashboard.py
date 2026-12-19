@@ -140,7 +140,7 @@ const kvr=(a,b)=>`<div><span class="mut">${a}</span><span class="b">${b}</span><
 const ago=t=>{if(!t)return '—';const s=Math.max(0,Date.now()/1000-t);return s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago'};
 async function loadCtl(){try{S.ctl=await (await fetch('/api/control')).json()}catch(e){}if(S.tab==='ctl')renderCtl()}
 function renderCtl(){const c=S.ctl;if(!c){$('v-ctl').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
- if(document.activeElement&&document.activeElement.id==='tagIn')return;   /* never rebuild while typing */
+ if(document.activeElement&&document.activeElement.closest&&document.activeElement.closest('#v-ctl')&&document.activeElement.matches('input'))return;   /* never rebuild while typing */
  const p=c.proxy||{},pc=c.proxy_check;let chk='<div class="sm mut">Not checked since the program started. The check opens the exit IP page and sends 6 normal product calls (no retries) so you see the real blocking.</div>';
  if(pc){const tests=pc.tests||[],bad=(pc.blocked||0)+(pc.errors||0),rate=tests.length?Math.round(bad/tests.length*100):0;
   const ex=pc.exit||{},dx=pc.direct||{};
@@ -149,6 +149,8 @@ function renderCtl(){const c=S.ctl;if(!c){$('v-ctl').innerHTML='<div class="card
  $('v-ctl').innerHTML=`<div class="g2">
   <div class="card pad"><div class="row sb"><h2 style="margin:0">Proxy</h2><div class="row"><span class="tag ${p.on?'ok':'warn'}">${p.on?'ON':'OFF'}</span><button class="sw ${p.on?'on':''}" id="pxSw" onclick="toggleProxy(${!p.on})" ${p.configured?'':'disabled'} aria-label="Proxy on or off"></button></div></div>
    <div class="kvl" style="margin-top:8px">${kvr('Configured',p.configured?'yes':'<span style="color:var(--bad)">no (PROXY_URL / proxies.txt)</span>')}${kvr('Proxy address',esc(p.url||'—'))}${p.list?kvr('Proxy list',p.list+' IPs'):''}</div>
+   <div class="row" style="margin-top:10px"><input id="pxUrl" class="field grow" placeholder="New proxy: http://user:password@host:port" autocomplete="off" spellcheck="false"><button class="btn pri" onclick="saveProxyUrl()">Save &amp; use</button></div>
+   <div class="xs mut" style="margin-top:4px">The saved address is never shown again (only the host). Leave empty and press Save to remove the proxy.</div>
    <div class="sm mut" style="margin:8px 0">OFF = every request leaves from this server's own IP. Amazon blocks server IPs fast, so use it only to compare. The switch works at once, no restart, and is kept in <span class="mono">.env</span> as PROXY_ENABLED.</div>
    <div class="row" style="margin-bottom:10px"><button class="btn pri" id="pxChk" onclick="proxyCheck()">${ic('refresh')}Check proxy &amp; blocking</button></div><div id="pxRes">${chk}</div></div>
   <div class="card pad"><h2>Affiliate tag (all links)</h2>
@@ -157,6 +159,7 @@ function renderCtl(){const c=S.ctl;if(!c){$('v-ctl').innerHTML='<div class="card
    <div class="kvl" style="margin-top:12px">${kvr('Link now',`<a class="mono xs" target="_blank" rel="noreferrer" href="${esc(c.sample)}">${esc(c.sample)}</a>`)}${kvr('Saved in','.env → AMAZON_TAG')}</div>
    <div class="sm mut" style="margin-top:10px">Links already sent to Telegram keep the tag they had. Amazon only credits sales to the tag in the link, so check it twice.</div></div></div>`}
 async function toggleProxy(on){if(!on&&!confirm('Switch the proxy OFF? Requests will leave from the server IP and Amazon will probably block them.'))return;const r=await post('/api/proxy',{on});if(r.error){toast(r.error,1);return}toast('Proxy '+(on?'ON':'OFF'));loadCtl();loadHealth()}
+async function saveProxyUrl(){const v=$('pxUrl').value.trim();if(!v&&!confirm('Remove the proxy address?'))return;const r=await post('/api/proxy_url',{url:v});if(r.error){toast(r.error,1);return}$('pxUrl').value='';document.activeElement.blur();toast(v?'Proxy saved and in use - checking it now':'Proxy removed');await loadCtl();if(v)proxyCheck()}
 async function proxyCheck(){const b=$('pxChk');b.disabled=true;b.classList.add('spin');toast('Checking… about 15 seconds');try{const r=await post('/api/proxy_check',{n:6});if(r.error)toast(r.error,1);else toast('Proxy check done')}catch(e){toast('Check failed',1)}b.disabled=false;b.classList.remove('spin');loadCtl()}
 async function saveTag(){const v=$('tagIn').value.trim();const r=await post('/api/tag',{tag:v});if(r.ok){toast('Tag saved for all links: '+r.tag);loadCtl();loadDeals();if(S.tab==='watch')loadWatch()}else toast(r.error||'Not saved',1)}
 /* ---------- Creators API: usage + how to see that the limit grew ---------- */
@@ -465,7 +468,7 @@ def make_handler(store: Store):
                 text = str(d.get("text", ""))[:20000]
                 store.kv_set("prio_rules", text)
                 return self._json({"ok": True, "errors": _T.set_rules(text)})
-            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account", "/api/offers", "/api/creators_pause", "/api/creators_limits"):
+            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account", "/api/offers", "/api/creators_pause", "/api/creators_limits", "/api/proxy_url"):
                 if self.headers.get("X-Radar") != "1":      # a plain cross-site form cannot set this header
                     return self._json({"error": "forbidden"}, 403)
                 eng = _T.ENGINE
@@ -479,6 +482,8 @@ def make_handler(store: Store):
                         if not eng.proxy_info()["configured"]:
                             return self._json({"error": "no proxy configured (PROXY_URL or proxies.txt)"})
                         return self._json(call(eng.set_proxy(bool(d.get("on"))), 20))
+                    if self.path == "/api/proxy_url":
+                        return self._json(call(eng.set_proxy_url(str(d.get("url", ""))), 20))
                     if self.path == "/api/proxy_check":
                         return self._json(call(eng.proxy_check(int(d.get("n") or 6)), 120))
                     if self.path == "/api/tag":
