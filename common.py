@@ -14,14 +14,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _load_env(path: str = ".env") -> None:
+    """Reads .env. If a key is written twice, the LAST line wins (and a warning says so). Values already in the real environment win over the file."""
     if not os.path.exists(path):
         return
-    for line in open(path, encoding="utf-8"):
+    vals, where = {}, {}
+    for no, line in enumerate(open(path, encoding="utf-8"), 1):
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+        k = k.strip()
+        where.setdefault(k, []).append(no)
+        vals[k] = v.strip().strip('"').strip("'")
+    for k, v in vals.items():
+        os.environ.setdefault(k, v)
+    for k, nos in where.items():
+        if len(nos) > 1:
+            print(f"[config] WARNING: {k} is written {len(nos)} times in .env (lines {', '.join(map(str, nos))}) - the LAST one is used. Delete the others.", file=sys.stderr)
 
 
 _load_env(os.path.join(HERE, ".env"))
@@ -83,13 +92,10 @@ def env_set(key: str, value: str, path: str = "") -> None:
     The previous file is kept as .env.bak. The running program sees the new value at once."""
     path = path or os.environ.get("ENV_FILE") or os.path.join(HERE, ".env")
     lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
-    out, done = [], False
-    for ln in lines:
-        if not done and ln.strip().startswith(key + "="):
-            out.append(f"{key}={value}")
-            done = True
-        else:
-            out.append(ln)
+    idx = [i for i, ln in enumerate(lines) if ln.strip().startswith(key + "=")]
+    out, done = [], bool(idx)
+    for i, ln in enumerate(lines):
+        out.append(f"{key}={value}" if idx and i == idx[-1] else ln)       # the last occurrence is the one that counts
     if not done:
         out.append(f"{key}={value}")
     if os.path.exists(path):
