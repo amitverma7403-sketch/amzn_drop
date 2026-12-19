@@ -82,7 +82,8 @@ def load_accounts() -> List[Account]:
             cid, sec, tag = cid or env("CREATORS_CREDENTIAL_ID"), sec or env("CREATORS_CREDENTIAL_SECRET"), tag or env("CREATORS_PARTNER_TAG")
         if not (cid and sec and tag) or any(_placeholder(x) for x in (cid, sec, tag)):
             if cid or sec or tag:
-                log(f"[creators] account {n} skipped: CREATORS_{n}_ID / _SECRET / _TAG still hold empty or placeholder values (such as ...)")
+                bad = [k for k, v in (("ID", cid), ("SECRET", sec), ("TAG", tag)) if _placeholder(v)]
+                log(f"[creators] account {n} skipped: CREATORS_{n}_{' / _'.join(bad)} is empty or a placeholder (such as ...) - the other fields of it are filled")
             continue
         ver = (env(f"CREATORS_{n}_VERSION") or default_ver or "3.2").strip()
         if not ver[:1].isdigit():

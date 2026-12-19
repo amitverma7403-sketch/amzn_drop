@@ -15,7 +15,7 @@ All settings come from .env (see .env.example).
 """
 import argparse, asyncio, hashlib, html as htmllib, json, os, random, re, sqlite3, sys, threading, time, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -44,6 +44,9 @@ AFFILIATE_TAG = env("AMAZON_TAG")          # optional: ?tag=yourtag-21
 CONCURRENCY = int(env_f("CONCURRENCY", 12))
 MAX_RPS = env_f("MAX_REQUESTS_PER_SECOND", 2.0)             # hard cap on ALL Amazon requests (product + EMI + offers)
 PASS_SLEEP = env_f("PASS_SLEEP_SECONDS", 60)
+PRIORITY_MODE = env("PRIORITY_MODE", "on").lower() in ("on", "1", "yes", "true")   # on: P0 first, each tier on its own interval; off: all products in turn
+FORCE_RECHECK_AT = env("FORCE_RECHECK_AT", "00:00")        # every night: all P0 + P1 products get a full recheck (HH:MM, this server's clock; off = never)
+FORCE_TIERS = tuple(x.strip().upper() for x in env("FORCE_RECHECK_TIERS", "P0,P1").split(",") if x.strip())
 PASS_GAP = env_f("PASS_GAP_SECONDS", 0.2)      # pause between one finished pass and the next
 HYBRID = env("HYBRID_MODE", "off").lower() in ("on", "1", "yes", "true")   # on: Creators API (10 products per call) checks price + stock first; the page is opened only when something changed
 EMI_INTERVAL = env_f("EMI_INTERVAL_MINUTES", 180) * 60              # EMI + offers popups are re-read at most this often when the price is unchanged
@@ -384,11 +387,62 @@ def best_upfront(price: float, cards: Dict[str, Any], emi_pop: Optional[List[Dic
     return best
 
 
+# Priority rules by model: one rule per line  "P0: regex"  - the regex is matched (ignoring case) against the product title,
+# the FIRST matching line wins. Edited in the dashboard (Priority tab), saved in the database.
+DEFAULT_RULES = """# TIER: regex on the product title (ignore case). First matching line wins. Lines starting with # are notes.
+P0: \\biphone\\b
+P0: oneplus.*\\b(nord\\s*(ce\\s*)?6|ce\\s*6|n6)\\b
+P1: oppo.*\\bf\\s?\\d+
+P1: \\bvivo\\b.*\\bt\\s?\\d+
+P1: moto(rola)?.*\\bedge\\b
+P1: iqoo.*\\bz\\s?\\d+
+"""
+PRIO_RULES: List[Tuple[str, "re.Pattern[str]", str]] = []
+
+
+def parse_rules(text: str) -> Tuple[List[Tuple[str, "re.Pattern[str]", str]], List[str]]:
+    rules, errors = [], []
+    for i, ln in enumerate((text or "").splitlines(), 1):
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        tier, _, pat = ln.partition(":")
+        tier, pat = tier.strip().upper(), pat.strip()
+        if tier not in PRIO_SECONDS or not pat:
+            errors.append(f"line {i}: start with P0, P1, P2 or P3, then a colon and the model pattern")
+            continue
+        try:
+            rules.append((tier, re.compile(pat, re.I), pat))
+        except re.error as e:
+            errors.append(f"line {i}: bad pattern ({e})")
+    return rules, errors
+
+
+def set_rules(text: str) -> List[str]:
+    """Replace the live rule list. Returns the list of problems (a bad line is skipped, the rest still works)."""
+    global PRIO_RULES
+    rules, errors = parse_rules(text)
+    PRIO_RULES = rules
+    return errors
+
+
+def rule_tier(title: Optional[str]) -> Optional[str]:
+    if not title:
+        return None
+    for tier, rx, _ in PRIO_RULES:
+        if rx.search(title):
+            return tier
+    return None
+
+
 def eff_priority(r: sqlite3.Row) -> str:
     """Priority tier of a product: the one you set (P0-P3), else automatic: target price -> P0, added by hand -> P1, crawled -> P2.
     A product that is out of stock moves one tier down (it is checked less often until it is back)."""
     p = (r["priority"] or "").upper()
     if p not in PRIO_SECONDS:
+        rt = rule_tier(r["title"])
+        if rt:
+            return rt       # a model you listed keeps its tier even while out of stock (you want the restock alert fast)
         p = "P0" if r["target_price"] else ("P1" if (r["source"] or "manual") == "manual" else "P2")
         if r["last_checked"] and not r["in_stock"]:
             p = "P" + str(min(3, int(p[1]) + 1))
@@ -514,6 +568,15 @@ class Store:
             return self.db.execute("SELECT p.* FROM products p LEFT JOIN cat_settings c ON c.category=COALESCE(NULLIF(p.category,''),'other') "
                                    "WHERE p.next_check <= ? AND COALESCE(c.track,1)=1 ORDER BY COALESCE(p.last_checked,0) ASC LIMIT ?",
                                    (time.time(), n)).fetchall()
+
+    def force_recheck(self, tiers: Tuple[str, ...] = ("P0", "P1")) -> int:
+        """Make every product of these tiers due right now AND force its page check (EMI / offers), whatever the API says."""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM products").fetchall()
+            ids = [r["asin"] for r in rows if eff_priority(r) in tiers]
+            self.db.executemany("UPDATE products SET last_checked=0, next_check=0, emi_checked=0 WHERE asin=?", [(a,) for a in ids])
+            self.db.commit()
+        return len(ids)
 
     def prio_summary(self) -> Dict[str, Any]:
         """Per tier: how many products, how many are waiting for their turn right now."""
@@ -1386,6 +1449,35 @@ class Engine:
         log(f"[control] Creators API account {n} {'saved (' + tag + ')' if cid else 'removed'} from the dashboard - {k} account(s) in use, about {k} call(s)/s")
         return {"ok": True, "accounts": k}
 
+    def load_rules(self) -> None:
+        text = self.store.kv_get("prio_rules")
+        if text is None:
+            text = DEFAULT_RULES
+            self.store.kv_set("prio_rules", text)
+        errs = set_rules(text)
+        log(f"[priority] {len(PRIO_RULES)} model rule(s) loaded" + (f" | problems: {'; '.join(errs)}" if errs else ""))
+
+    def _nightly_force(self) -> None:
+        """Once a day at FORCE_RECHECK_AT: P0 + P1 products are re-checked in full. The first start only notes today's date."""
+        if FORCE_RECHECK_AT.lower() in ("off", "no", "0", ""):
+            return
+        now = time.localtime()
+        today = time.strftime("%Y-%m-%d", now)
+        try:
+            hh, mm = (int(x) for x in FORCE_RECHECK_AT.split(":"))
+        except ValueError:
+            return
+        last = self.store.kv_get("force_last")
+        if last == today:
+            return
+        if last is None:
+            self.store.kv_set("force_last", today)
+            return
+        if (now.tm_hour, now.tm_min) >= (hh, mm):
+            n = self.store.force_recheck(FORCE_TIERS)
+            self.store.kv_set("force_last", today)
+            log(f"[force] {FORCE_RECHECK_AT} recheck: {n} products of {'+'.join(FORCE_TIERS)} are being checked in full now")
+
     def _api_accounts(self) -> int:
         try:
             return len(self._creators().accounts)
@@ -1707,6 +1799,7 @@ class Engine:
 
     async def run_forever(self) -> None:
         self.loop = asyncio.get_running_loop()
+        self.load_rules()
         if CONCURRENCY > 12 and not PROXY:
             log(f"[config] CONCURRENCY={CONCURRENCY} is high: with a {MAX_RPS:g} req/s cap extra workers only wait, hold proxy connections open and cause ConnectTimeout. 6-10 is enough.")
         log(f"[config] retries={BLOCK_RETRIES} fresh-connection-on-retry={'on' if FRESH_CONN else 'off'} new-connection-per-request={'on' if NEW_CONN_ALWAYS else 'off'} "
@@ -1737,7 +1830,11 @@ class Engine:
                 # the API prices 10 products per call and every account may make ~1 call a second, so one pass looks at
                 # 10 x accounts x API_WINDOW_SECONDS products; adding an account makes the pass bigger (= faster) by itself
                 window = max(SIMPLE_BATCH, int(10 * max(1, self._api_accounts()) * env_f("API_WINDOW_SECONDS", 10)))
-            rows = self.store.due_simple(window) if SIMPLE else self.store.due()[:BATCH_SIZE]
+            self._nightly_force()
+            if SIMPLE and not PRIORITY_MODE:
+                rows = self.store.due_simple(window)
+            else:
+                rows = self.store.due()[:(window if SIMPLE else BATCH_SIZE)]
             n_due = len(rows)
             rows = await self.api_screen(rows)
             if SIMPLE and len(rows) > SIMPLE_BATCH:

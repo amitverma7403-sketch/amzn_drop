@@ -102,7 +102,7 @@ h2{font-size:15px;margin:0 0 6px;font-weight:650}.g2{display:grid;grid-template-
    <button class="btn" id="bSound" onclick="toggleSound()"></button><button class="btn" id="bNotif" onclick="enableNotif()"></button>
    <button class="btn" id="bSched" onclick="toggleSched()"></button><button class="btn ic" id="rf" onclick="refreshAll()" title="Refresh"></button></div>
   <div class="stats" id="stats"></div>
-  <div id="v-deals"></div><div id="v-watch" class="hide"></div><div id="v-cats" class="hide"></div><div id="v-ctl" class="hide"></div><div id="v-api" class="hide"></div><div id="v-health" class="hide"></div>
+  <div id="v-deals"></div><div id="v-watch" class="hide"></div><div id="v-cats" class="hide"></div><div id="v-prio" class="hide"></div><div id="v-ctl" class="hide"></div><div id="v-api" class="hide"></div><div id="v-health" class="hide"></div>
  </main>
 </div>
 <div class="toast" id="toast"></div><div id="modal"></div>
@@ -110,7 +110,7 @@ h2{font-size:15px;margin:0 0 6px;font-weight:650}.g2{display:grid;grid-template-
 const $=id=>document.getElementById(id),inr=n=>(n||n===0)?'₹'+Math.round(n).toLocaleString('en-IN'):'—';
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const IC={deals:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',watch:'<path d="M3 6h18M3 12h18M3 18h12"/>',cats:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
- ctl:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',api:'<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3M9 9h6v6H9z"/>',
+ prio:'<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h0"/>',ctl:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',api:'<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3M9 9h6v6H9z"/>',
  health:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',moon:'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
  refresh:'<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',play:'<path d="M7 4v16l13-8z"/>',pause:'<path d="M8 4v16M16 4v16"/>',bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/>',vol:'<path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6"/>',mute:'<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>',
  ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>'};
@@ -127,10 +127,10 @@ function chrome(){const dark=document.documentElement.dataset.theme==='dark',h=S
  const nOn=typeof Notification!=='undefined'&&Notification.permission==='granted';$('bNotif').innerHTML=ic('bell')+(nOn?'Browser alerts on':'Enable browser alerts');$('bNotif').className='btn'+(nOn?' on':'');
  $('bSched').innerHTML=ic(run?'pause':'play')+(run?'Scheduler live':'Scheduler paused');$('bSched').className='btn'+(run?' on':'');
  $('rf').innerHTML=ic('refresh');
- const T=[['deals','Live deals',S.deals.length],['watch','Watchlist',(h.m&&h.m.products)||''],['cats','Categories & alerts',''],['ctl','Control room',''],['api','API & limit',''],['health','Engine & health','']];
+ const T=[['deals','Live deals',S.deals.length],['watch','Watchlist',(h.m&&h.m.products)||''],['cats','Categories & alerts',''],['prio','Priority',''],['ctl','Control room',''],['api','API & limit',''],['health','Engine & health','']];
  setHTML('nav',T.map(([k,l,n])=>`<button class="nav ${S.tab===k?'on':''}" onclick="setTab('${k}')">${ic(k==='cats'?'cats':k)}${l}<span class="n">${n}</span></button>`).join(''));
  setHTML('sidebox',`<div><span class="dot ${run?'':'off'}"></span>${run?'Engine running':'Engine paused'}</div><div>Telegram: ${(h.cfg&&h.cfg.telegram)?'configured':'<b style="color:var(--bad)">not set</b>'}</div><div>Proxy: ${(h.cfg&&h.cfg.proxy)?'on':'off'}</div>`);
- $('title').textContent={deals:'Live flash deals',watch:'Watchlist',cats:'Categories, bots & alerts',ctl:'Control room',api:'Creators API & limit',health:'Engine & health'}[S.tab]}
+ $('title').textContent={deals:'Live flash deals',watch:'Watchlist',cats:'Categories, bots & alerts',prio:'Priority rules',ctl:'Control room',api:'Creators API & limit',health:'Engine & health'}[S.tab]}
 function stats(){const h=S.health||{m:{}},m=h.m||{},by=h.by_cat||{};const top=Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>`${v} ${esc(CAT[k]||k)}`).join(' · ')||'—';
  const c=(l,v,s,cls='')=>`<div class="stat"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
  setHTML('stats',c('Products tracked',(m.products||0).toLocaleString('en-IN'),top)+c('Deals sent',m.deals||0,'Alerts dispatched to Telegram')+c('Scans',(m.checks||0).toLocaleString('en-IN'),(m.rps||0)+'/s · latency '+(m.latency||0)+' ms')+c('Blocked / errors',(m.blocked||0)+' / '+(m.errors||0),'Uptime '+Math.round((m.uptime||0)/60)+' min',m.blocked?'':'' ))}
@@ -192,8 +192,25 @@ async function rmAcc(n){if(!confirm('Remove account '+n+'? Its lines in .env are
 async function toggleHybrid(on){const r=await post('/api/hybrid',{on});if(r.error){toast(r.error,1);return}toast('Hybrid mode '+(on?'ON':'OFF'));loadApi()}
 async function probeApi(n){const b=$('pb'+n);if(b){b.disabled=true;b.textContent='Measuring… (up to 40 s)'}try{const r=await post('/api/creators_probe',{account:n});if(r.error)toast(r.error,1);else toast('Limit measured: '+r.tps+' requests/second')}catch(e){toast('Measurement failed',1)}loadApi()}
 
-function setTab(k){S.tab=k;['deals','watch','cats','ctl','api','health'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
- if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='ctl'){renderCtl();loadCtl()}if(k==='api'){renderApi();loadApi()}if(k==='health')renderHealth();if(k==='deals')renderDeals()}
+/* ---------- priority rules ---------- */
+async function loadPrio(){try{S.prio=await (await fetch('/api/priority_rules')).json()}catch(e){}if(S.tab==='prio')renderPrio()}
+function renderPrio(){const p=S.prio;if(document.activeElement&&document.activeElement.matches&&document.activeElement.matches('#v-prio textarea,#v-prio input'))return;
+ if(!p){$('v-prio').innerHTML='<div class="card pad"><div class="sk" style="width:40%"></div></div>';return}
+ const T=p.tiers||{},every={P0:p.every.P0,P1:p.every.P1,P2:p.every.P2,P3:p.every.P3};const mn=s=>s>=3600?(s/3600)+' h':s>=60?(s/60)+' min':s+' s';
+ const tile=k=>`<div class="stat"><div class="l">${k} · checked every ${mn(every[k])}</div><div class="v">${((T[k]||{}).total||0).toLocaleString('en-IN')}</div><div class="s">${((T[k]||{}).waiting||0)} waiting for their turn</div></div>`;
+ $('v-prio').innerHTML=`<div class="stats">${['P0','P1','P2','P3'].map(tile).join('')}</div>
+ <div class="g2"><div class="card pad"><h2>Model rules</h2><div class="sm mut" style="margin-bottom:8px">One line per rule: <span class="mono">P0: pattern</span>. The pattern is matched against the product title, upper or lower case does not matter, and the <b>first</b> matching line wins. A product you set by hand in the Watchlist always keeps your tier. Products that match no rule use the automatic tier (target price → P0, added by hand → P1, crawled → P2).</div>
+  <textarea id="prText" class="field mono" style="width:100%;height:230px;font-size:12px;line-height:1.5" spellcheck="false">${esc(p.text)}</textarea>
+  ${(p.errors||[]).length?`<div class="sm" style="color:var(--bad);margin-top:6px">${p.errors.map(esc).join('<br>')}</div>`:''}
+  <div class="row" style="margin-top:10px"><button class="btn pri" onclick="savePrio()">Save rules</button><button class="btn" onclick="$('prText').value=S.prio.default;toast('Defaults loaded - press Save')">Load defaults</button></div></div>
+ <div class="card pad"><h2>What each rule matches now</h2><div class="tw"><table><thead><tr><th>Tier</th><th>Pattern</th><th>Products</th></tr></thead><tbody>${(p.rules||[]).map(r=>`<tr><td><span class="tag">${r.tier}</span></td><td class="mono xs">${esc(r.pattern)}</td><td class="b">${r.count}${r.sample?`<div class="xs mut" style="font-weight:400;max-width:260px">${esc(r.sample)}</div>`:''}</td></tr>`).join('')||'<tr><td colspan="3"><div class="empty">No rules.</div></td></tr>'}</tbody></table></div>
+  <div class="sm mut" style="margin:12px 0 8px">Every night at <b>${esc(p.force_at)}</b> all ${esc((p.force_tiers||[]).join(' + '))} products are re-checked in full (price, stock, EMI, offers), whatever the API says. Last night's run: <b>${esc(p.force_last||'not yet')}</b>.</div>
+  <button class="btn" id="fcBtn" onclick="forceNow()">${ic('refresh')}Recheck ${esc((p.force_tiers||[]).join(' + '))} now</button></div></div>`}
+async function savePrio(){const r=await post('/api/priority_rules',{text:$('prText').value});if(r.ok){toast(r.errors&&r.errors.length?'Saved, but a line was skipped':'Rules saved');document.activeElement.blur();loadPrio();loadHealth()}else toast(r.error||'Not saved',1)}
+async function forceNow(){if(!confirm('Re-check every P0 + P1 product in full now?'))return;const r=await post('/api/force_recheck',{});toast(r.n+' products queued for a full recheck');loadPrio()}
+
+function setTab(k){S.tab=k;['deals','watch','cats','prio','ctl','api','health'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
+ if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='prio'){renderPrio();loadPrio()}if(k==='ctl'){renderCtl();loadCtl()}if(k==='api'){renderApi();loadApi()}if(k==='health')renderHealth();if(k==='deals')renderDeals()}
 /* ---------- chime / notifications / scheduler ---------- */
 function chime(){try{const C=window.AudioContext||window.webkitAudioContext,c=new C();[[880,0,.16],[1174.66,.1,.32]].forEach(([f,a,b])=>{const o=c.createOscillator(),g=c.createGain();o.frequency.value=f;g.gain.setValueAtTime(.2,c.currentTime+a);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+b);o.connect(g);g.connect(c.destination);o.start(c.currentTime+a);o.stop(c.currentTime+b)})}catch(e){}}
 function toggleSound(){S.sound=!S.sound;localStorage.setItem('ar_sound',S.sound);if(S.sound)chime();chrome()}
@@ -391,6 +408,19 @@ def make_handler(store: Store):
                                            "telegram": bool(BOT_TOKEN and CHAT_ID), "proxy": bool(_T.PROXY or (_T.ENGINE and _T.ENGINE.pool)), "discover": False, "cats": "",
                                            "target_only": TARGET_ONLY,
                                            "sessions": ((lambda pl: f"{sum(1 for e in pl.entries if e.sess_ok)} of {len(pl.entries)} IPs hold a session" + (" (strict: every request carries one)" if SESSION_STRICT else ""))(STATE["pool"]) if SESSION_MODE and STATE.get("pool") else "off")}})
+            if path == "/api/priority_rules":
+                text = store.kv_get("prio_rules") or _T.DEFAULT_RULES
+                rules, errors = _T.parse_rules(text)
+                titles = [r["title"] for r in store.all() if r["title"]]
+                taken: set = set()
+                out = []
+                for tier, rx, pat in rules:          # same "first matching line wins" as the engine
+                    hit = [t for t in titles if t not in taken and rx.search(t)]
+                    taken.update(hit)
+                    out.append({"tier": tier, "pattern": pat, "count": len(hit), "sample": hit[0][:90] if hit else ""})
+                return self._json({"text": text, "default": _T.DEFAULT_RULES, "errors": errors, "rules": out, "tiers": store.prio_summary(),
+                                   "every": {k: v for k, v in _T.PRIO_SECONDS.items()}, "force_at": _T.FORCE_RECHECK_AT,
+                                   "force_tiers": list(_T.FORCE_TIERS), "force_last": store.kv_get("force_last") or ""})
             if path == "/api/control":
                 eng = _T.ENGINE
                 return self._json({"proxy": eng.proxy_info() if eng else {}, "proxy_check": STATE.get("proxy_check"),
@@ -406,6 +436,14 @@ def make_handler(store: Store):
 
         def do_POST(self):
             d = self._body()
+            if self.path in ("/api/priority_rules", "/api/force_recheck"):
+                if self.headers.get("X-Radar") != "1":
+                    return self._json({"error": "forbidden"}, 403)
+                if self.path == "/api/force_recheck":
+                    return self._json({"ok": True, "n": store.force_recheck(_T.FORCE_TIERS)})
+                text = str(d.get("text", ""))[:20000]
+                store.kv_set("prio_rules", text)
+                return self._json({"ok": True, "errors": _T.set_rules(text)})
             if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account"):
                 if self.headers.get("X-Radar") != "1":      # a plain cross-site form cannot set this header
                     return self._json({"error": "forbidden"}, 403)
