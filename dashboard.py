@@ -170,8 +170,8 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
   return base+(l.tps>pr.tps?` <span class="tag ok">Increased from ${pr.tps}</span>`:l.tps<pr.tps?` <span class="tag bad">Dropped from ${pr.tps}</span>`:' <span class="tag">same as before</span>')};
  const accs=(a.accounts||[]).map(x=>{const cap=x.cap||8640,pct=Math.min(100,Math.round(x.calls_today/cap*100));
   return `<tr><td class="b">#${x.n}</td><td class="mono xs">${esc(x.tag)}</td><td><div class="b">${x.calls_today.toLocaleString('en-IN')} <span class="mut">of ${cap.toLocaleString('en-IN')} · ${pct}% used · ${Math.max(0,cap-x.calls_today).toLocaleString('en-IN')} left</span></div><div style="height:4px;border-radius:3px;background:var(--bg2);margin-top:5px"><div style="height:4px;border-radius:3px;width:${pct}%;background:var(--${pct>85?'bad':pct>60?'warn':'ok'})"></div></div></td>
-   <td>${x.r429_today?`<span class="tag bad">${x.r429_today} today</span>`:'<span class="tag ok">none</span>'}</td><td>${x.resting_s?`<span class="tag warn">resting ${x.resting_s}s</span>`:'<span class="tag ok">ready</span>'}</td><td>${verdict(x.n)}</td>
-   <td><div class="row"><button class="btn sm" onclick="probeApi(${x.n})" id="pb${x.n}">Measure limit</button><button class="btn sm" onclick="rmAcc(${x.n})">Remove</button></div></td></tr>`}).join('');
+   <td>${x.r429_today?`<span class="tag bad">${x.r429_today} today</span>`:'<span class="tag ok">none</span>'}</td><td>${x.paused?'<span class="tag warn">paused</span>':(x.resting_s?`<span class="tag warn">resting ${x.resting_s}s</span>`:'<span class="tag ok">ready</span>')}</td><td>${verdict(x.n)}</td>
+   <td><div class="row"><button class="btn sm" onclick="probeApi(${x.n})" id="pb${x.n}" ${x.paused?'disabled':''}>Measure limit</button><button class="btn sm" onclick="pauseAcc(${x.n},${!x.paused})">${x.paused?'Resume':'Pause'}</button><button class="btn sm" onclick="rmAcc(${x.n})">Remove</button></div></td></tr>`}).join('');
  const q=a.quota||{},hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),pc=q.pct||0;
  const quotaMsg=q.exhausted?'<b style="color:var(--bad)">The daily quota is used up.</b> Amazon answers 429 until it resets.':(q.exhaust_at?`At the pace of the last 15 minutes the quota is <b style="color:var(--${pc>85?'bad':'warn'})">used up around ${hm(q.exhaust_at)}</b> today.`:'At this pace the quota <b style="color:var(--ok)">lasts until the day ends</b>.');
  const quotaCard=`<div class="card pad" style="margin-bottom:14px"><div class="row sb"><h2 style="margin:0">Today's API quota</h2><span class="mono xs mut">${q.per_min||0} calls/min right now</span></div>
@@ -198,6 +198,7 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
    <div class="sm mut" style="margin-top:10px">Check the sales Amazon credits to the API in <b>Associates Central → Reports → Link Type Performance</b>. The limit is recalculated daily from the last 30 days of shipped revenue, so it moves slowly: measure here once a week.</div></div>
   <div class="card"><div class="pad" style="padding-bottom:6px"><h2>Measurements</h2></div><div class="tw"><table><thead><tr><th>When</th><th>Account</th><th>Limit</th><th>Daily</th><th>Steps</th></tr></thead><tbody>${hist||'<tr><td colspan="5"><div class="empty">Nothing measured yet.</div></td></tr>'}</tbody></table></div></div></div>`}
 async function saveAcc(){const r=await post('/api/creators_account',{n:+$('acN').value,id:$('acId').value,secret:$('acSec').value,tag:$('acTag').value,version:$('acVer').value});if(r.ok){toast('Account saved - '+r.accounts+' in use');$('acId').value=$('acSec').value='';document.activeElement.blur();loadApi()}else toast(r.error||'Not saved',1)}
+async function pauseAcc(n,p){const r=await post('/api/creators_pause',{n,paused:p});if(r.ok){toast('Account '+n+(p?' paused':' resumed')+' - '+r.active+' active');loadApi()}else toast(r.error||'Failed',1)}
 async function rmAcc(n){if(!confirm('Remove account '+n+'? Its lines in .env are cleared.'))return;const r=await post('/api/creators_account',{n,id:'',secret:'',tag:''});if(r.ok){toast('Account '+n+' removed');loadApi()}else toast(r.error||'Failed',1)}
 async function toggleOffers(on){if(!on&&!confirm('Switch offer / EMI page checks OFF?\nOnly price, stock and title from the Creators API are tracked. No bank or EMI offers are read, and alerts only use the offers saved earlier.'))return;const r=await post('/api/offers',{on});if(r.error||r.ok===false){toast(r.error||'Not changed',1);return}toast(on?'Offer checks ON':'API-only mode ON');loadApi()}
 async function toggleHybrid(on){const r=await post('/api/hybrid',{on});if(r.error){toast(r.error,1);return}toast('Hybrid mode '+(on?'ON':'OFF'));loadApi()}
@@ -460,7 +461,7 @@ def make_handler(store: Store):
                 text = str(d.get("text", ""))[:20000]
                 store.kv_set("prio_rules", text)
                 return self._json({"ok": True, "errors": _T.set_rules(text)})
-            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account", "/api/offers"):
+            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account", "/api/offers", "/api/creators_pause"):
                 if self.headers.get("X-Radar") != "1":      # a plain cross-site form cannot set this header
                     return self._json({"error": "forbidden"}, 403)
                 eng = _T.ENGINE
@@ -481,6 +482,8 @@ def make_handler(store: Store):
                     if self.path == "/api/creators_account":
                         return self._json(eng.creators_account_set(int(d.get("n") or 0), str(d.get("id", "")), str(d.get("secret", "")),
                                                                    str(d.get("tag", "")), str(d.get("version", ""))))
+                    if self.path == "/api/creators_pause":
+                        return self._json(eng.creators_pause(int(d.get("n") or 0), bool(d.get("paused"))))
                     if self.path == "/api/offers":
                         return self._json({"ok": True, "on": eng.offers_set(bool(d.get("on")))})
                     if self.path == "/api/hybrid":

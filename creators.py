@@ -62,6 +62,7 @@ class Account:
         self.day = ""
         self.calls_today = 0
         self.r429_today = 0
+        self.paused = False          # paused from the dashboard (CREATORS_n_PAUSED=on in .env): kept, but never used
 
     def label(self) -> str:
         return f"account {self.n} ({self.tag})"
@@ -93,7 +94,9 @@ def load_accounts() -> List[Account]:
         if not ver[:1].isdigit():
             ver = "3.2"
         url = env(f"CREATORS_{n}_TOKEN_URL") or env("CREATORS_TOKEN_URL") or DEFAULT_TOKEN_URL.get(ver, "")
-        out.append(Account(n, cid, sec, tag, ver, url, env(f"CREATORS_{n}_MARKETPLACE", default_mp)))
+        acc = Account(n, cid, sec, tag, ver, url, env(f"CREATORS_{n}_MARKETPLACE", default_mp))
+        acc.paused = env(f"CREATORS_{n}_PAUSED").strip().lower() in ("on", "1", "yes", "true")
+        out.append(acc)
     return out
 
 
@@ -125,6 +128,8 @@ class CreatorsClient:
         for a in load_accounts():
             o = old.get(a.n)
             same = o is not None and (o.cid, o.secret, o.tag, o.version, o.token_url, o.marketplace) == (a.cid, a.secret, a.tag, a.version, a.token_url, a.marketplace)
+            if same:
+                o.paused = a.paused
             merged.append(o if same else a)
         self.accounts = merged
         return len(merged)
@@ -142,9 +147,12 @@ class CreatorsClient:
             a.r429_today += 1
         self._recent.append(time.time())
 
+    def active(self) -> List[Account]:
+        return [a for a in self.accounts if not a.paused]
+
     def daily_cap(self) -> float:
         """Calls per day we allow ourselves (Amazon: 8,640 a day per account at the start; raise CREATORS_DAILY_CAP when Amazon raised yours). 95% of it."""
-        live = sum(1 for _ in self.accounts)
+        live = len(self.active())
         return live * env_f("CREATORS_DAILY_CAP", 8640) * 0.95
 
     def used_today(self) -> int:
@@ -154,7 +162,7 @@ class CreatorsClient:
     def quota(self) -> Dict[str, Any]:
         """Today's quota in numbers: used / left / percent, and when it would be used up at the pace of the last 15 minutes."""
         now = time.time()
-        cap = int(len(self.accounts) * env_f("CREATORS_DAILY_CAP", 8640))
+        cap = int(len(self.active()) * env_f("CREATORS_DAILY_CAP", 8640))
         used = self.used_today()
         lt = time.localtime(now)
         day_end = now + (86400 - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec))
@@ -198,7 +206,7 @@ class CreatorsClient:
 
     def stats(self) -> List[Dict[str, Any]]:
         now = time.time()
-        return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "cap": int(env_f("CREATORS_DAILY_CAP", 8640)), "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
+        return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "paused": a.paused, "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "cap": int(env_f("CREATORS_DAILY_CAP", 8640)), "calls_today": a.calls_today if a.day == time.strftime("%Y-%m-%d") else 0,
                  "r429_today": a.r429_today if a.day == time.strftime("%Y-%m-%d") else 0, "resting_s": max(0, int(a.rest_until - now)), "fails": a.fails} for a in self.accounts]
 
     async def probe(self, a: Account, asin: str, max_tps: int = 10, seconds: int = 2) -> Dict[str, Any]:
@@ -288,7 +296,7 @@ class CreatorsClient:
         """Next account that is not resting; waits until its 1-request-per-gap slot is free."""
         async with self._lock:
             now = time.time()
-            live = [a for a in self.accounts if a.rest_until <= now]
+            live = [a for a in self.accounts if a.rest_until <= now and not a.paused]
             if not live:
                 return None
             live.sort(key=lambda a: (a.last_call, a.n))      # the account that has waited longest goes first

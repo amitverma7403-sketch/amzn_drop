@@ -1419,6 +1419,17 @@ class Engine:
         STATE["proxy_check"] = out
         return out
 
+    def creators_pause(self, n: int, paused: bool) -> Dict[str, Any]:
+        """Pause / resume one Creators API account (kept in .env as CREATORS_n_PAUSED, so it survives a restart)."""
+        cli = self._creators()
+        if not any(a.n == n for a in cli.accounts):
+            raise ValueError(f"account {n} is not set up")
+        env_set(f"CREATORS_{n}_PAUSED", "on" if paused else "")
+        cli.reload()
+        k = len(cli.active())
+        log(f"[control] Creators API account {n} {'PAUSED' if paused else 'resumed'} from the dashboard - {k} account(s) active")
+        return {"ok": True, "active": k}
+
     def offers_set(self, on: bool) -> bool:
         """Offer / EMI page checks on or off. Off = API-only, which needs hybrid mode and at least one working account."""
         global OFFER_CHECK
@@ -1498,7 +1509,7 @@ class Engine:
 
     def _api_accounts(self) -> int:
         try:
-            return len(self._creators().accounts)
+            return len(self._creators().active())
         except Exception:  # noqa: BLE001
             return 1
 
@@ -1526,7 +1537,7 @@ class Engine:
             return rows
         import creators as CR
         cli = self._creators()
-        w = cli.budget_wait() if cli.accounts else 0.0
+        w = cli.budget_wait() if cli.active() else 0.0
         if w > 0:       # today's API quota is being used faster than the day passes: wait, the products stay due and are taken later (P0 first)
             STATE["api_paced"] = int(w)
             if time.time() - self._pace_log >= 300:
@@ -1537,7 +1548,15 @@ class Engine:
             return []
         STATE["api_paced"] = 0
         api_only = not OFFER_CHECK
-        if not cli.accounts:
+        if not cli.active():
+            if cli.accounts:
+                if time.time() - self._pace_log >= 300:
+                    self._pace_log = time.time()
+                    log("[api] every Creators API account is paused (dashboard) - " + ("page checks only" if OFFER_CHECK else "API-only mode waits"))
+                if not OFFER_CHECK:
+                    await asyncio.sleep(3)
+                    return []
+                return rows
             log("[api] HYBRID_MODE=on but no CREATORS_1_ID / _SECRET / _TAG in .env - " + ("API-only mode has nothing to work with, add an account" if not OFFER_CHECK else "using page checks only"))
             self._api_off_until = time.time() + 3600
             return rows if OFFER_CHECK else []
