@@ -15,7 +15,8 @@ All settings come from .env (see .env.example).
 """
 import argparse, asyncio, hashlib, html as htmllib, json, os, random, re, sqlite3, sys, threading, time, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+import collections
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -467,7 +468,7 @@ def report_data(store: "Store") -> Dict[str, Any]:
     ft = STATE.get("first_try", 0)
     return {"now": now, "uptime": int(now - STATE["started"]), "paused": bool(STATE["paused"]), "total": total, "never": never, "checked_1h": h1, "checked_24h": h24, "out_of_stock": oos,
             "tiers": {k: v for k, v in ps.items()}, "waiting": sum(v["waiting"] for v in ps.values()),
-            "alerts_total": store.alert_count(), "alerts_1h": store.alerts_since(now - 3600), "alerts_24h": store.alerts_since(now - 86400),
+            "cycle": store.cycle_info(total, now - STATE["started"]), "alerts_total": store.alert_count(), "alerts_1h": store.alerts_since(now - 3600), "alerts_24h": store.alerts_since(now - 86400),
             "api": {"hybrid": HYBRID, "offers": OFFER_CHECK, "quota": ci.get("quota"), "accounts": ci.get("accounts", []), "counters": ci.get("counters", {}),
                     "last_error": ci.get("last_error", ""), "paced": ci.get("paced", 0)},
             "amazon": {"blocked": STATE.get("blocked", 0), "errors": STATE.get("errors", 0), "checks": STATE.get("checks", 0), "ok": STATE.get("ok", 0),
@@ -480,6 +481,7 @@ def report_data(store: "Store") -> Dict[str, Any]:
 class Store:
     def __init__(self, path: str):
         self.lock = threading.RLock()
+        self.checklog: Deque[float] = collections.deque(maxlen=300000)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         with self.lock:
@@ -723,6 +725,20 @@ class Store:
             sets = ",".join(f"{k}=?" for k in fields)
             self.db.execute(f"UPDATE products SET {sets} WHERE asin=?", (*fields.values(), asin))
             self.db.commit()
+            if fields.get("last_checked"):
+                self.checklog.append(time.time())     # one entry per product check: used for 'cycles per hour' in the report
+
+    def cycle_info(self, total: int, uptime: float) -> Dict[str, Any]:
+        """How fast the whole list is being walked: checks in the last hour, full cycles (= every product once) and how long one takes."""
+        now = time.time()
+        win = max(60.0, min(3600.0, float(uptime)))
+        n = sum(1 for t in list(self.checklog) if t >= now - win)
+        with self.lock:
+            r = self.db.execute("SELECT MIN(last_checked), SUM(CASE WHEN last_checked IS NULL OR last_checked=0 THEN 1 ELSE 0 END) FROM products WHERE last_checked>0 OR last_checked IS NULL OR last_checked=0").fetchone()
+        oldest = (now - r[0]) if (r and r[0] and not (r[1] or 0)) else None      # every product has been checked at least once
+        per_hour = n * 3600.0 / win
+        return {"checks": n, "window_s": int(win), "per_hour": round(per_hour), "cycles_1h": round(per_hour / total, 2) if total else 0.0,
+                "cycle_s": int(total * win / n) if n and total else None, "oldest_age_s": int(oldest) if oldest is not None else None}
 
     def history(self, asin: str, price: Optional[float], in_stock: bool) -> None:
         with self.lock:

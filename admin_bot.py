@@ -179,6 +179,14 @@ class Bot:
         t = d["total"]
         h1 = d["alerts_1h"]
         h24 = d["alerts_24h"]
+        cy = d.get("cycle") or {}
+        cyc = [f"{n(cy.get('per_hour'))} product checks per hour"]
+        if cy.get("cycle_s"):
+            cyc.insert(0, f"1 full cycle (all {n(t)} products once) takes ≈ <b>{dur(cy['cycle_s'])}</b>")
+        cyc.append(f"cycles done in the last {dur(cy.get('window_s', 3600)) if cy.get('window_s', 3600) < 3600 else 'hour'}: <b>{cy.get('cycles_1h', 0)}</b>")
+        if cy.get("oldest_age_s") is not None:
+            cyc.append(f"oldest product was checked {dur(cy['oldest_age_s'])} ago")
+        lines += ["", "<b>🔁 Cycle</b>", " · ".join(cyc[:2]), " · ".join(cyc[2:])]
         lines += ["", "<b>📦 Products</b>",
                   f"ALL <b>{n(t)}</b> · checked last hour {n(d['checked_1h'])} · last 24 h {n(d['checked_24h'])} · waiting now <b>{n(d['waiting'])}</b> · never checked {n(d['never'])} · out of stock {n(d['out_of_stock'])}",
                   f"🆕 New offer / price drop: last hour <b>{n(h1[1])}</b> products ({n(h1[0])} alerts) · last 24 h <b>{n(h24[1])}</b> products ({n(h24[0])} alerts)",
