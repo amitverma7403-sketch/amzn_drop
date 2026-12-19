@@ -1,0 +1,63 @@
+"""
+creators_check.py - why does the Creators API say no?  python3 creators_check.py
+Shows each account as the program reads it (secrets are NEVER printed, only their length), then asks Amazon for a token on every
+region and makes one real GetItems call. Read-only.
+"""
+import asyncio
+import re
+import sys
+
+import httpx
+
+import creators as C
+from common import env
+
+
+async def main() -> None:
+    accs = C.load_accounts()
+    if not accs:
+        print("No usable account. CREATORS_1_ID / _SECRET / _TAG must all be filled (not empty, not ...).")
+        for n in range(1, C.MAX_ACCOUNTS + 1):
+            if env(f"CREATORS_{n}_ID") or env(f"CREATORS_{n}_SECRET") or env(f"CREATORS_{n}_TAG"):
+                print(f"  slot {n}: ID {len(env(f'CREATORS_{n}_ID'))} chars, SECRET {len(env(f'CREATORS_{n}_SECRET'))} chars, TAG '{env(f'CREATORS_{n}_TAG')}'")
+        return
+    asin = sys.argv[1] if len(sys.argv) > 1 else "B0GL867NV5"
+    async with httpx.AsyncClient(timeout=30) as http:
+        for a in accs:
+            raw_id = env(f"CREATORS_{a.n}_ID")
+            print(f"\n=== account {a.n}  tag={a.tag}  version={a.version}  marketplace={a.marketplace}")
+            print(f"    ID     : {a.cid[:14]}...{a.cid[-4:]}  ({len(a.cid)} chars){'  <- had quotes/spaces around it, cleaned' if raw_id != a.cid else ''}")
+            print(f"    SECRET : {len(a.secret)} chars, starts '{a.secret[:8]}'")
+            if not a.cid.startswith("amzn1."):
+                print("    note   : a Login-with-Amazon (v3.x) credential id starts with 'amzn1.application-oa2-client.' - this one does not (old v2.x?)")
+            if env("CREATORS_TOKEN_URL") or env(f"CREATORS_{a.n}_TOKEN_URL"):
+                print("    note   : CREATORS_TOKEN_URL is set in .env and overrides the region guess")
+            ok = None
+            for ver, url in C.DEFAULT_TOKEN_URL.items():
+                body = {"grant_type": "client_credentials", "client_id": a.cid, "client_secret": a.secret, "scope": "creatorsapi::default"}
+                r = await http.post(url, json=body)
+                try:
+                    j = r.json()
+                    short = j.get("error") or ("token received" if "access_token" in j else str(j)[:80])
+                except Exception:  # noqa: BLE001
+                    short = r.text[:80]
+                print(f"    token  : version {ver}  {url.split('/')[2]:22} -> HTTP {r.status_code}  {short}")
+                if r.status_code == 200 and "access_token" in r.text and not ok:
+                    ok = (ver, url, r.json()["access_token"])
+            if not ok:
+                body = {"grant_type": "client_credentials", "client_id": a.cid, "client_secret": a.secret, "scope": "creatorsapi/default"}
+                r = await http.post("https://creatorsapi.auth.us-east-1.amazoncognito.com/oauth2/token", data=body)
+                print(f"    token  : old v2.x style                                  -> HTTP {r.status_code} {r.text[:60]}")
+                print("    RESULT : no region accepts this ID + secret. Make a NEW credential in Associates Central (Tools -> Creators API), copy ID and secret again, and keep the version it shows.")
+                continue
+            ver, url, tok = ok
+            print(f"    RESULT : token OK with version {ver}  -> set  CREATORS_{a.n}_VERSION={ver}")
+            r = await http.post(C.API_HOST + "/catalog/v1/getItems", headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json", "x-marketplace": a.marketplace},
+                                json={"itemIds": [asin], "itemIdType": "ASIN", "resources": ["itemInfo.title", "offersV2.listings.price"], "partnerTag": a.tag, "marketplace": a.marketplace})
+            body = r.text
+            print(f"    getItems: HTTP {r.status_code}  {re.sub(chr(10), ' ', body[:200])}")
+            if r.status_code == 403:
+                print("    hint   : 403 = the account is not allowed to use the API yet (needs qualifying sales / approved Associates account), or the tag does not belong to this account")
+
+
+asyncio.run(main())

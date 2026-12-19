@@ -77,7 +77,8 @@ def load_accounts() -> List[Account]:
     default_ver = env("CREATORS_VERSION", "3.2")
     default_mp = env("CREATORS_MARKETPLACE", "www.amazon.in")
     for n in range(1, MAX_ACCOUNTS + 1):
-        cid, sec, tag = env(f"CREATORS_{n}_ID"), env(f"CREATORS_{n}_SECRET"), env(f"CREATORS_{n}_TAG")
+        clean = lambda v: (v or "").strip().strip("\"'").strip()      # noqa: E731  (a value pasted with quotes or a trailing space still works)
+        cid, sec, tag = clean(env(f"CREATORS_{n}_ID")), clean(env(f"CREATORS_{n}_SECRET")), clean(env(f"CREATORS_{n}_TAG"))
         if n == 1:       # old single-account names
             cid, sec, tag = cid or env("CREATORS_CREDENTIAL_ID"), sec or env("CREATORS_CREDENTIAL_SECRET"), tag or env("CREATORS_PARTNER_TAG")
         if not (cid and sec and tag) or any(_placeholder(x) for x in (cid, sec, tag)):
@@ -202,17 +203,34 @@ class CreatorsClient:
         v2body = dict(body, scope="creatorsapi/default")
         # the credential version decides the order; the other style is still tried, so a wrong version number in .env cannot lock the account out
         attempts = [("json", dict(json=body)), ("form", dict(data=v2body))] if v3 else [("form", dict(data=v2body)), ("json", dict(json=body))]
-        last = ""
-        for name, kw in attempts:
-            r = await self.http.post(a.token_url, **kw)
-            if r.status_code == 200 and "access_token" in r.text:
-                j = r.json()
-                a.token, a.token_until = j["access_token"], time.time() + float(j.get("expires_in", 3600))
-                return a.token
-            last += f"{name} body -> HTTP {r.status_code}: {r.text[:160]} | "
-        host = a.token_url.split("/")[2] if a.token_url.count("/") >= 2 else "no token url"
-        raise PermissionError(f"could not get an access token (version {a.version}, token host {host}). {last}"
-                              "Check CREATORS_1_ID / _SECRET are the Credential ID and Secret of THIS version, and CREATORS_1_VERSION matches it")
+        custom = bool(env(f"CREATORS_{a.n}_TOKEN_URL") or env("CREATORS_TOKEN_URL"))
+        urls = [a.token_url] if custom else [a.token_url] + [u for u in DEFAULT_TOKEN_URL.values() if u != a.token_url]
+        last = []
+        for ui, url in enumerate(urls):
+            if not url:
+                continue
+            host = url.split("/")[2]
+            for name, kw in (attempts if ui == 0 else [("json", dict(json=body))]):
+                try:
+                    r = await self.http.post(url, **kw)
+                except httpx.HTTPError as e:
+                    last.append(f"{host} {name}: {type(e).__name__}")
+                    continue
+                if r.status_code == 200 and "access_token" in r.text:
+                    j = r.json()
+                    if url != a.token_url:      # the credential belongs to another region than CREATORS_n_VERSION said - remember it
+                        ver = next((v for v, u in DEFAULT_TOKEN_URL.items() if u == url), a.version)
+                        log(f"[creators] {a.label()}: the token worked on {host} (version {ver}), not on {a.token_url.split('/')[2] if a.token_url else '-'} - using that from now on")
+                        a.token_url, a.version = url, ver
+                    a.token, a.token_until = j["access_token"], time.time() + float(j.get("expires_in", 3600))
+                    return a.token
+                try:
+                    err = (r.json().get("error") or "")[:40]
+                except Exception:  # noqa: BLE001
+                    err = r.text[:60]
+                last.append(f"{host} {name}: HTTP {r.status_code} {err}")
+        raise PermissionError(f"could not get an access token (id {a.cid[:14]}..{a.cid[-4:]} length {len(a.cid)}, secret length {len(a.secret)}). Tried: " + "; ".join(last)
+                              + ". 'invalid_client' on every region = the ID/secret pair is wrong or was regenerated; copy both again from Associates Central -> Creators API")
 
     async def _pick(self) -> Optional[Account]:
         """Next account that is not resting; waits until its 1-request-per-gap slot is free."""
