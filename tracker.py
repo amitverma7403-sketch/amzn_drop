@@ -1430,6 +1430,19 @@ class Engine:
         log(f"[control] Creators API account {n} {'PAUSED' if paused else 'resumed'} from the dashboard - {k} account(s) active")
         return {"ok": True, "active": k}
 
+    def creators_limits(self, daily: float, gap: float) -> Dict[str, Any]:
+        """The limits Amazon gave you (after they raised them): calls per day per account, and the pause between two calls of one account."""
+        if not 100 <= daily <= 100_000_000:
+            raise ValueError("daily limit per account: a number between 100 and 100,000,000")
+        if not 0.05 <= gap <= 30:
+            raise ValueError("gap between calls: seconds, between 0.05 and 30")
+        env_set("CREATORS_DAILY_CAP", str(int(daily)))
+        env_set("CREATORS_MIN_GAP", f"{gap:g}")
+        cli = self._creators()
+        cli.min_gap = gap
+        log(f"[control] Creators API limits set from the dashboard: {int(daily):,} calls/day per account, one call every {gap:g} s per account")
+        return {"ok": True}
+
     def offers_set(self, on: bool) -> bool:
         """Offer / EMI page checks on or off. Off = API-only, which needs hybrid mode and at least one working account."""
         global OFFER_CHECK
@@ -1537,6 +1550,15 @@ class Engine:
             return rows
         import creators as CR
         cli = self._creators()
+        if cli.active() and not cli.ready():       # every account is stopped (repeated 429s) or resting: nothing to send now
+            if time.time() - self._pace_log >= 300:
+                self._pace_log = time.time()
+                at = datetime.datetime.fromtimestamp(cli.next_ready_at(), IST).strftime("%H:%M")
+                log(f"[api] all Creators API accounts are stopped or resting - next try at {at} IST " + ("(page checks continue)" if OFFER_CHECK else "(API-only mode waits)"))
+            if not OFFER_CHECK:
+                await asyncio.sleep(5)
+                return []
+            return rows
         w = cli.budget_wait() if cli.active() else 0.0
         if w > 0:       # today's API quota is being used faster than the day passes: wait, the products stay due and are taken later (P0 first)
             STATE["api_paced"] = int(w)

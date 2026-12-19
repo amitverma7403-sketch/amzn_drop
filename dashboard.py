@@ -135,6 +135,7 @@ function stats(){const h=S.health||{m:{}},m=h.m||{},by=h.by_cat||{};const top=Ob
  const c=(l,v,s,cls='')=>`<div class="stat"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
  setHTML('stats',c('Products tracked',(m.products||0).toLocaleString('en-IN'),top)+c('Deals sent',m.deals||0,'Alerts dispatched to Telegram')+c('Scans',(m.checks||0).toLocaleString('en-IN'),(m.rps||0)+'/s · latency '+(m.latency||0)+' ms')+c('Blocked / errors',(m.blocked||0)+' / '+(m.errors||0),'Uptime '+Math.round((m.uptime||0)/60)+' min',m.blocked?'':'' ))}
 /* ---------- control room: proxy on/off + check, affiliate tag ---------- */
+const hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 const kvr=(a,b)=>`<div><span class="mut">${a}</span><span class="b">${b}</span></div>`;
 const ago=t=>{if(!t)return '—';const s=Math.max(0,Date.now()/1000-t);return s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago'};
 async function loadCtl(){try{S.ctl=await (await fetch('/api/control')).json()}catch(e){}if(S.tab==='ctl')renderCtl()}
@@ -170,17 +171,19 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
   return base+(l.tps>pr.tps?` <span class="tag ok">Increased from ${pr.tps}</span>`:l.tps<pr.tps?` <span class="tag bad">Dropped from ${pr.tps}</span>`:' <span class="tag">same as before</span>')};
  const accs=(a.accounts||[]).map(x=>{const cap=x.cap||8640,pct=Math.min(100,Math.round(x.calls_today/cap*100));
   return `<tr><td class="b">#${x.n}</td><td class="mono xs">${esc(x.tag)}</td><td><div class="b">${x.calls_today.toLocaleString('en-IN')} <span class="mut">of ${cap.toLocaleString('en-IN')} · ${pct}% used · ${Math.max(0,cap-x.calls_today).toLocaleString('en-IN')} left</span></div><div style="height:4px;border-radius:3px;background:var(--bg2);margin-top:5px"><div style="height:4px;border-radius:3px;width:${pct}%;background:var(--${pct>85?'bad':pct>60?'warn':'ok'})"></div></div></td>
-   <td>${x.r429_today?`<span class="tag bad">${x.r429_today} today</span>`:'<span class="tag ok">none</span>'}</td><td>${x.paused?'<span class="tag warn">paused</span>':(x.resting_s?`<span class="tag warn">resting ${x.resting_s}s</span>`:'<span class="tag ok">ready</span>')}</td><td>${verdict(x.n)}</td>
+   <td>${x.r429_today?`<span class="tag bad">${x.r429_today} today</span>`:'<span class="tag ok">none</span>'}</td><td>${x.paused?'<span class="tag warn">paused</span>':(x.stopped?`<span class="tag bad">stopped (429) · retry ${hm(x.retry_at)}</span>`:(x.resting_s?`<span class="tag warn">resting ${x.resting_s}s</span>`:'<span class="tag ok">ready</span>'))}</td><td>${verdict(x.n)}</td>
    <td><div class="row"><button class="btn sm" onclick="probeApi(${x.n})" id="pb${x.n}" ${x.paused?'disabled':''}>Measure limit</button><button class="btn sm" onclick="pauseAcc(${x.n},${!x.paused})">${x.paused?'Resume':'Pause'}</button><button class="btn sm" onclick="rmAcc(${x.n})">Remove</button></div></td></tr>`}).join('');
- const q=a.quota||{},hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),pc=q.pct||0;
+ const q=a.quota||{},pc=q.pct||0;
  const quotaMsg=q.exhausted?'<b style="color:var(--bad)">The daily quota is used up.</b> Amazon answers 429 until it resets.':(q.exhaust_at?`At the pace of the last 15 minutes the quota is <b style="color:var(--${pc>85?'bad':'warn'})">used up around ${hm(q.exhaust_at)}</b> today.`:'At this pace the quota <b style="color:var(--ok)">lasts until the day ends</b>.');
  const quotaCard=`<div class="card pad" style="margin-bottom:14px"><div class="row sb"><h2 style="margin:0">Today's API quota</h2><span class="mono xs mut">${q.per_min||0} calls/min right now</span></div>
-  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0"><div><div class="mut xs">Used</div><div style="font-size:24px;font-weight:650">${(q.used||0).toLocaleString('en-IN')}</div><div class="sm mut">${pc}% of ${(q.cap||0).toLocaleString('en-IN')}</div></div>
+  <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0"><div><div class="mut xs">Used</div><div style="font-size:24px;font-weight:650">${(q.used||0).toLocaleString('en-IN')}</div><div class="sm mut">${pc}% of ${(q.cap||0).toLocaleString('en-IN')}</div></div>
   <div><div class="mut xs">Pending (left today)</div><div style="font-size:24px;font-weight:650;color:var(--${pc>85?'bad':'ok'})">${(q.left||0).toLocaleString('en-IN')}</div><div class="sm mut">${(100-pc).toFixed(1)}% · about ${((q.left||0)*10).toLocaleString('en-IN')} product checks</div></div>
-  <div><div class="mut xs">Day ends</div><div style="font-size:24px;font-weight:650">${q.day_end?hm(q.day_end):'—'}</div><div class="sm mut">our counter restarts at 00:00 IST</div></div></div>
+  <div><div class="mut xs">Expected by day end</div><div style="font-size:24px;font-weight:650">${(q.projected||0).toLocaleString('en-IN')}</div><div class="sm mut">${q.projected_pct||0}% of the limit at the current pace</div></div>
+  <div><div class="mut xs">Limit runs out</div><div style="font-size:24px;font-weight:650;color:var(--${q.exhaust_at?'bad':'ok'})">${q.exhausted?'now':(q.exhaust_any?(q.exhaust_at?hm(q.exhaust_any):new Date(q.exhaust_any*1000).toLocaleString([],{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})):'—')}</div><div class="sm mut">${q.exhausted?'used up':(q.exhaust_at?'today':'not today · day ends '+(q.day_end?hm(q.day_end):'')+' IST')}</div></div></div>
   <div style="height:8px;border-radius:5px;background:var(--bg2)"><div style="height:8px;border-radius:5px;width:${Math.min(100,pc)}%;background:var(--${pc>85?'bad':pc>60?'warn':'ok'})"></div></div>
   <div class="sm" style="margin-top:10px">${quotaMsg}</div>
-  <div class="sm mut" style="margin-top:6px">The tracker also paces itself to 95% of the quota, spread over the day, so it normally does not hit the limit. When Amazon resets its own count is not published; if you see 429 errors while this shows calls left, the reset time differs from ours.</div></div>`;
+  <div class="sm mut" style="margin-top:6px">The tracker does not slow itself down. If an account keeps getting 429 (limit reached) it is <b>stopped for 30 minutes</b> and tried again after that; the table below shows it as "stopped". Amazon does not publish when its daily count restarts; ours restarts at 00:00 IST.</div>
+  <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:12px"><span class="sm mut">Limits Amazon gave you:</span><input id="lmDay" class="field" style="width:130px" type="number" min="100" value="${q.cap_each||8640}" title="calls per day, one account"><span class="sm mut">calls/day per account</span><input id="lmGap" class="field" style="width:80px" type="number" min="0.05" step="0.05" value="${q.gap||1.2}" title="seconds between two calls of one account"><span class="sm mut">seconds between calls (one account)</span><button class="btn" onclick="saveLimits()">Save limits</button></div></div>`;
  const used=new Set((a.accounts||[]).map(x=>x.n)),free=[];for(let i=1;i<=10;i++)if(!used.has(i))free.push(i);
  const addForm=`<div class="card pad" style="margin-bottom:14px"><h2>Add or change an account</h2><div class="sm mut" style="margin-bottom:10px">Up to 10 accounts. Each one adds about one call a second (10 more products), so 2 accounts check twice as fast, 10 accounts ten times. Saved in <span class="mono">.env</span>; the secret is never shown again.</div>
   <div class="row" style="flex-wrap:wrap;gap:8px"><select id="acN" class="field" style="width:110px">${[1,2,3,4,5,6,7,8,9,10].map(i=>`<option value="${i}" ${i===free[0]?'selected':''}>Account ${i}${used.has(i)?' (replace)':''}</option>`).join('')}</select>
@@ -200,6 +203,7 @@ function renderApi(){const a=S.api;if(document.activeElement&&document.activeEle
 async function saveAcc(){const r=await post('/api/creators_account',{n:+$('acN').value,id:$('acId').value,secret:$('acSec').value,tag:$('acTag').value,version:$('acVer').value});if(r.ok){toast('Account saved - '+r.accounts+' in use');$('acId').value=$('acSec').value='';document.activeElement.blur();loadApi()}else toast(r.error||'Not saved',1)}
 async function pauseAcc(n,p){const r=await post('/api/creators_pause',{n,paused:p});if(r.ok){toast('Account '+n+(p?' paused':' resumed')+' - '+r.active+' active');loadApi()}else toast(r.error||'Failed',1)}
 async function rmAcc(n){if(!confirm('Remove account '+n+'? Its lines in .env are cleared.'))return;const r=await post('/api/creators_account',{n,id:'',secret:'',tag:''});if(r.ok){toast('Account '+n+' removed');loadApi()}else toast(r.error||'Failed',1)}
+async function saveLimits(){const r=await post('/api/creators_limits',{daily:+$('lmDay').value,gap:+$('lmGap').value});if(r.ok){toast('Limits saved');document.activeElement.blur();loadApi()}else toast(r.error||'Not saved',1)}
 async function toggleOffers(on){if(!on&&!confirm('Switch offer / EMI page checks OFF?\nOnly price, stock and title from the Creators API are tracked. No bank or EMI offers are read, and alerts only use the offers saved earlier.'))return;const r=await post('/api/offers',{on});if(r.error||r.ok===false){toast(r.error||'Not changed',1);return}toast(on?'Offer checks ON':'API-only mode ON');loadApi()}
 async function toggleHybrid(on){const r=await post('/api/hybrid',{on});if(r.error){toast(r.error,1);return}toast('Hybrid mode '+(on?'ON':'OFF'));loadApi()}
 async function probeApi(n){const b=$('pb'+n);if(b){b.disabled=true;b.textContent='Measuring… (up to 40 s)'}try{const r=await post('/api/creators_probe',{account:n});if(r.error)toast(r.error,1);else toast('Limit measured: '+r.tps+' requests/second')}catch(e){toast('Measurement failed',1)}loadApi()}
@@ -461,7 +465,7 @@ def make_handler(store: Store):
                 text = str(d.get("text", ""))[:20000]
                 store.kv_set("prio_rules", text)
                 return self._json({"ok": True, "errors": _T.set_rules(text)})
-            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account", "/api/offers", "/api/creators_pause"):
+            if self.path in ("/api/proxy", "/api/proxy_check", "/api/tag", "/api/hybrid", "/api/creators_probe", "/api/creators_account", "/api/offers", "/api/creators_pause", "/api/creators_limits"):
                 if self.headers.get("X-Radar") != "1":      # a plain cross-site form cannot set this header
                     return self._json({"error": "forbidden"}, 403)
                 eng = _T.ENGINE
@@ -484,6 +488,8 @@ def make_handler(store: Store):
                                                                    str(d.get("tag", "")), str(d.get("version", ""))))
                     if self.path == "/api/creators_pause":
                         return self._json(eng.creators_pause(int(d.get("n") or 0), bool(d.get("paused"))))
+                    if self.path == "/api/creators_limits":
+                        return self._json(eng.creators_limits(float(d.get("daily") or 0), float(d.get("gap") or 0)))
                     if self.path == "/api/offers":
                         return self._json({"ok": True, "on": eng.offers_set(bool(d.get("on")))})
                     if self.path == "/api/hybrid":

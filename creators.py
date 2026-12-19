@@ -63,6 +63,8 @@ class Account:
         self.day = ""
         self.calls_today = 0
         self.r429_today = 0
+        self.consec429 = 0           # 429 answers in a row
+        self.probation = False       # stopped for 30 min after repeated 429s: the first answer after the stop decides (one more 429 = another 30 min)
         self.paused = False          # paused from the dashboard (CREATORS_n_PAUSED=on in .env): kept, but never used
 
     def label(self) -> str:
@@ -163,6 +165,15 @@ class CreatorsClient:
             a.r429_today += 1
         self._recent.append(time.time())
 
+    def ready(self) -> bool:
+        """At least one account that is not paused and not resting right now."""
+        now = time.time()
+        return any(a.rest_until <= now for a in self.active())
+
+    def next_ready_at(self) -> float:
+        act = self.active()
+        return min((a.rest_until for a in act), default=0.0)
+
     def active(self) -> List[Account]:
         return [a for a in self.accounts if not a.paused]
 
@@ -185,15 +196,16 @@ class CreatorsClient:
         per_s = recent / 900.0
         left = max(0, cap - used)
         exhaust = now + left / per_s if per_s > 0 and left > 0 else None
-        return {"cap": cap, "used": used, "left": left, "pct": round(used / cap * 100, 1) if cap else 0.0, "per_min": round(per_s * 60, 1),
+        proj = used + per_s * max(0.0, day_end - now)
+        return {"cap_each": int(env_f("CREATORS_DAILY_CAP", 8640)), "gap": self.min_gap, "projected": int(proj), "projected_pct": round(proj / cap * 100, 1) if cap else 0.0, "exhaust_any": exhaust,"cap": cap, "used": used, "left": left, "pct": round(used / cap * 100, 1) if cap else 0.0, "per_min": round(per_s * 60, 1),
                 "exhaust_at": exhaust if exhaust and exhaust < day_end else None, "day_end": day_end, "exhausted": bool(cap and left == 0)}
 
     def budget_wait(self) -> float:
         """0 if we are within today's budget, else the seconds until the day has 'caught up' with what was used. The budget is spread over the
         whole day (plus a small reserve for bursts) so the quota is not gone by noon."""
         cap = self.daily_cap()
-        if cap <= 0:
-            return 0.0
+        if cap <= 0 or env("CREATORS_PACING", "off").lower() not in ("on", "1", "yes", "true"):
+            return 0.0              # default: no self-imposed daily brake - only repeated 429s stop an account (get_items)
         elapsed = day_info()[1]
         allowed = cap * elapsed / 86400 + min(500.0, cap * 0.05)
         used = self.used_today()
@@ -221,7 +233,7 @@ class CreatorsClient:
     def stats(self) -> List[Dict[str, Any]]:
         now = time.time()
         return [{"n": a.n, "tag": a.tag, "id_tail": a.cid[-4:], "paused": a.paused, "marketplace": a.marketplace, "version": a.version, "calls": a.calls, "ok": a.ok, "r429": a.r429, "cap": int(env_f("CREATORS_DAILY_CAP", 8640)), "calls_today": a.calls_today if a.day == day_info()[0] else 0,
-                 "r429_today": a.r429_today if a.day == day_info()[0] else 0, "resting_s": max(0, int(a.rest_until - now)), "fails": a.fails} for a in self.accounts]
+                 "r429_today": a.r429_today if a.day == day_info()[0] else 0, "resting_s": max(0, int(a.rest_until - now)), "stopped": bool(a.probation and a.rest_until > now), "retry_at": a.rest_until if a.rest_until > now else 0, "fails": a.fails} for a in self.accounts]
 
     async def probe(self, a: Account, asin: str, max_tps: int = 10, seconds: int = 2) -> Dict[str, Any]:
         """Measure what this account may send per second RIGHT NOW: for r = 1, 2, 3 ... send r requests every second for `seconds` seconds.
@@ -342,15 +354,22 @@ class CreatorsClient:
                                      headers={"Authorization": auth, "Content-Type": "application/json", "x-marketplace": a.marketplace})
             self._count(a, r.status_code)
             if r.status_code == 200:
+                a.consec429, a.probation = 0, False
                 self.last_account = a
                 if used is not None:
                     used.append(a.n)
                 return r.json()
             msg = f"{a.label()}: HTTP {r.status_code}: {r.text[:300]}"
             if r.status_code == 429:
-                a.rest_until = time.time() + 60
+                a.consec429 += 1
                 errors.append(msg)
-                log(f"[creators] {a.label()} over its limit - resting 1 min, next account takes over")
+                if a.probation or a.consec429 >= int(env_f("CREATORS_429_STOP", 3)):
+                    a.rest_until, a.probation, a.consec429 = time.time() + 1800, True, 0
+                    at = datetime.datetime.fromtimestamp(a.rest_until, IST).strftime("%H:%M")
+                    log(f"[creators] {a.label()} keeps getting 429 (limit reached) - STOPPED for 30 min, tries again at {at} IST")
+                else:
+                    a.rest_until = time.time() + 60
+                    log(f"[creators] {a.label()} got 429 ({a.consec429} in a row) - resting 1 min, next account takes over")
                 continue
             if r.status_code in (401, 403):
                 a.rest_until, a.fails = time.time() + 1800, a.fails + 1
