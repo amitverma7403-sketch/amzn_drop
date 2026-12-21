@@ -1,7 +1,7 @@
 """
 creators_check.py - why does the Creators API say no?  python3 creators_check.py [account number] [ASIN]
 Shows each account as the program reads it (secrets are NEVER printed, only their length), then asks Amazon for a token on every
-region and makes one real GetItems call. Read-only.
+region and makes one real GetItems call, then a second call asking for every offer field to see whether the API shows coupons. Read-only.
 """
 import asyncio
 import re
@@ -84,6 +84,33 @@ async def main() -> None:
             print(f"    getItems: HTTP {r.status_code}  {re.sub(chr(10), ' ', body[:200])}")
             if r.status_code == 403:
                 print("    hint   : 403 = the account is not allowed to use the API yet (needs qualifying sales / approved Associates account), or the tag does not belong to this account")
+            # does the API show a clip-coupon ("Apply Rs 2,000 coupon") for this product? Ask for every offer resource and look for coupon / promotion data.
+            ALL = ["itemInfo.title", "offersV2.listings.price", "offersV2.listings.dealDetails", "offersV2.listings.availability", "offersV2.listings.condition",
+                   "offersV2.listings.isBuyBoxWinner", "offersV2.listings.loyaltyPoints", "offersV2.listings.merchantInfo", "offersV2.listings.type"]
+            r2 = await http.post(C.API_HOST + "/catalog/v1/getItems", headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json", "x-marketplace": a.marketplace},
+                                 json={"itemIds": [asin], "itemIdType": "ASIN", "resources": ALL, "partnerTag": a.tag, "marketplace": a.marketplace})
+            print(f"    coupon test: HTTP {r2.status_code} for {asin}")
+            if r2.status_code == 200:
+                import json as _j
+                data = r2.json()
+
+                def paths(o, pre=""):
+                    if isinstance(o, dict):
+                        for k, v in o.items():
+                            yield from paths(v, pre + "." + k)
+                    elif isinstance(o, list):
+                        for v in o[:1]:
+                            yield from paths(v, pre + "[]")
+                    else:
+                        yield pre
+                ps = sorted(set(paths(data)))
+                print("    fields the API returned for this product:")
+                for x in ps:
+                    print("      " + x)
+                hit = re.findall(r'"[^"]*(?:coupon|promo|voucher|clip)[^"]*"', r2.text, re.I)
+                print("    COUPON DATA IN THE API ANSWER: " + ("YES -> " + ", ".join(sorted(set(hit))[:8]) if hit else "NO - the API does not show this product's coupon. Coupons are only read from the product page (COUPON_TIERS / COUPON_EVERY_MINUTES)."))
+            else:
+                print("    " + re.sub(chr(10), " ", r2.text[:200]))
 
 
 asyncio.run(main())

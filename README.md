@@ -163,3 +163,9 @@ Each search call uses the same daily limit as price checks, so it stops when `DI
 
 - When every due product has been checked (a complete cycle) the tracker rests `CYCLE_GAP_SECONDS` (5 min) before the next round, so the daily API limit is used evenly. The rest ends early for a forced recheck or Pause. The Telegram report shows "resting until HH:MM".
 - Every night at `FORCE_RECHECK_AT` (00:00 Indian time) every product (`FORCE_RECHECK_TIERS=ALL`) is rechecked in full, whatever its priority.
+
+## Coupons
+
+A new clip-coupon on a product ("Apply ₹2,000 coupon", "Save ₹2,000 with coupon", "5% coupon") is sent as an alert with a 🎟 Coupon line, and a bigger coupon on the same product alerts again.
+They are read from the product's offers page. In API-only mode the tiers in `COUPON_TIERS` (P0,P1) get one page look every `COUPON_EVERY_MINUTES` (30) just for this.
+Test whether the official API shows a coupon: `python3 creators_check.py 1 B0DGJH8RYG`.

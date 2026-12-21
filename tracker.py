@@ -47,6 +47,10 @@ MAX_RPS = env_f("MAX_REQUESTS_PER_SECOND", 2.0)             # hard cap on ALL Am
 PASS_SLEEP = env_f("PASS_SLEEP_SECONDS", 60)
 # OFFER_CHECK=off (needs HYBRID_MODE=on): API-only - price, stock and title come from the Creators API and NO product page is opened (no EMI / bank-offer reading).
 OFFER_CHECK = env("OFFER_CHECK", "on").lower() not in ("off", "0", "no", "false")
+# COUPON WATCH (only matters in API-only mode, where no product page is opened): the API cannot see clip-coupons ("Apply Rs 2,000 coupon"), so products
+# of these tiers still get ONE page look every COUPON_EVERY_MINUTES to read the coupon. COUPON_TIERS=off turns it off, ALL = every product.
+COUPON_TIERS = tuple(x.strip().upper() for x in env("COUPON_TIERS", "P0,P1").split(",") if x.strip() and x.strip().lower() not in ("off", "no", "0"))
+COUPON_EVERY = env_f("COUPON_EVERY_MINUTES", 30) * 60
 PRIORITY_MODE = env("PRIORITY_MODE", "on").lower() in ("on", "1", "yes", "true")   # on: P0 first, each tier on its own interval; off: all products in turn
 FORCE_RECHECK_AT = env("FORCE_RECHECK_AT", "00:00")        # every night at 12 (Indian time): a forced full recheck (HH:MM; off = never)
 FORCE_TIERS = tuple(x.strip().upper() for x in env("FORCE_RECHECK_TIERS", "ALL").split(",") if x.strip())   # ALL = every product; or e.g. P0,P1
@@ -189,6 +193,32 @@ def block_reason(status: int, body: str) -> Optional[str]:
     return None
 
 
+_COUPON_RE = re.compile(
+    r"(?:apply|save|get|extra)\s*(?:up\s*to\s*)?(?P<a>(?:\u20b9|rs\.?|inr)\s*[\d,]+(?:\.\d+)?|\d+(?:\.\d+)?\s*%)\s*(?:off\s*)?(?:with\s*|using\s*|on\s*)?(?:a\s*)?coupon"
+    r"|(?P<b>(?:\u20b9|rs\.?|inr)\s*[\d,]+(?:\.\d+)?|\d+(?:\.\d+)?\s*%)\s*(?:off\s*)?(?:with\s*|using\s*)?(?:a\s*)?coupon",
+    re.I)
+
+
+def parse_coupons(html: str) -> List[str]:
+    """Clip-coupons on a product / all-offers page ("Apply \u20b92,000 coupon", "Save \u20b92,000 with coupon", "5% off coupon").
+    Returned as 'Coupon: \u20b92000 coupon' so they travel like every other offer (new coupon -> alert, bigger coupon -> alert).
+    The coupon is only available after one click on the product page - the alert says so; nothing is clicked for you."""
+    if "oupon" not in html:
+        return []
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", html))
+    out: List[str] = []
+    for m in _COUPON_RE.finditer(text):
+        amt = (m.group("a") or m.group("b") or "").lower().replace("rs.", "\u20b9").replace("rs", "\u20b9").replace("inr", "\u20b9")
+        amt = re.sub(r"\s+", "", amt).replace("\u20b9", "\u20b9")
+        if re.fullmatch(r"\u20b90+(?:\.0+)?|0+%?", amt):
+            continue
+        digits = re.sub(r"[^\d.]", "", amt)
+        t = f"Coupon: {amt} coupon"
+        if digits and t not in out:
+            out.append(t)
+    return out
+
+
 def parse_aod(html: str) -> Dict[str, Any]:
     """Parse /gp/product/ajax/aodAjaxMain (all-offers) -> price, MRP, stock, seller, bank-offer badges."""
     out: Dict[str, Any] = {"title": None, "price": None, "mrp": None, "in_stock": False,
@@ -231,9 +261,7 @@ def parse_aod(html: str) -> Dict[str, Any]:
         t = _text(mm.group(1))
         if t and t not in seen:
             seen.append(t)
-    # clip-coupons: "Apply ₹10000 coupon" / "Apply 5% coupon" (needs one free click at checkout)
-    for mm in re.finditer(r'couponText\w*"[^>]*>\s*(Apply[^<]*?coupon)', block):
-        t = "Coupon: " + _text(mm.group(1)).replace("Apply ", "", 1)
+    for t in parse_coupons(html):
         if t not in seen:
             seen.append(t)
     out["offers"] = seen
@@ -1000,6 +1028,10 @@ def build_message(asin: str, cur: Dict[str, Any], prev_price: Optional[float], e
         reasons.append(f"{len(new_offers)} new offers: " + ", ".join(o.split(":")[0] for o in new_offers[:3]) + " ...")
     else:
         reasons += [f"New offer: {o}" for o in new_offers]
+    coupons = [o for o in (cur.get("offers") or []) if str(o).startswith("Coupon:")]
+    if coupons or any("Coupon:" in e.get("reason", "") for e in events):
+        cs = coupons or [e["reason"].split("Coupon:", 1)[1].strip() for e in events if "Coupon:" in e.get("reason", "")]
+        lines += ["\U0001F39F Coupon: " + htmllib.escape(", ".join(str(c).replace("Coupon: ", "") for c in cs)) + " - tick 'Apply coupon' on the product page before you buy", ""]
     lines += [f"\U0001F4A1Reason: {htmllib.escape('; '.join(reasons))}", "",
               f"\U0001F517{htmllib.escape(link_for(asin))}"]
     return "\n".join(lines)
@@ -1137,6 +1169,7 @@ class Engine:
         self.creators: Any = None            # creators.CreatorsClient, created on first use (HYBRID_MODE)
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._api_off_until = 0.0
+        self._coupon_seen: Dict[str, float] = {}      # asin -> when its page was last opened for a coupon look (API-only mode)
         self._fill_since = 0.0
         self._pace_log = 0.0
         self._quota_log = 0.0
@@ -1745,6 +1778,9 @@ class Engine:
             return []
         STATE["api_paced"] = 0
         api_only = not OFFER_CHECK
+
+        def coupon_due(r: sqlite3.Row) -> bool:
+            return bool(COUPON_TIERS) and ("ALL" in COUPON_TIERS or eff_priority(r) in COUPON_TIERS) and now - self._coupon_seen.get(r["asin"], 0) >= COUPON_EVERY
         if not cli.active():
             if cli.accounts:
                 if time.time() - self._pace_log >= 300:
@@ -1796,6 +1832,9 @@ class Engine:
                     cur = {"title": g["title"] or r["title"], "price": g["price"] if g["in_stock"] else r["price"], "mrp": g["mrp"] or r["mrp"],
                            "in_stock": g["in_stock"], "seller": g["seller"] or r["seller"], "seller_id": r["seller_id"], "image": r["image"],
                            "offers": json.loads(r["offers"] or "[]"), "listing_id": None}
+                    if coupon_due(r):
+                        self._coupon_seen[r["asin"]] = now           # the API cannot show clip-coupons: this product gets ONE page look (price and coupon) - not marked done
+                        continue
                     try:
                         await self._apply(r, cur, None, None)
                         STATE["api_applied"] = STATE.get("api_applied", 0) + 1
@@ -1842,8 +1881,10 @@ class Engine:
             pass
         who = ", ".join(f"account {n} x{acc_used.count(n)}" for n in sorted(set(acc_used))) or "none"
         if api_only:
-            log(f"[api-only] {len(rows)} products in {d['api_calls']} API call(s) [{who}]: {STATE.get('api_applied', 0) - ap0} updated, no product page opened")
-            return []
+            pages = [r for r in rows if r["asin"] not in done and r["asin"] in self._coupon_seen and self._coupon_seen[r["asin"]] == now]
+            log(f"[api-only] {len(rows)} products in {d['api_calls']} API call(s) [{who}]: {STATE.get('api_applied', 0) - ap0} updated, "
+                + (f"{len(pages)} get a page look for coupons" if pages else "no product page opened"))
+            return pages
         log(f"[api] {len(rows)} products in {d['api_calls']} API call(s) [{who}]: {len(done)} need no page request "
             f"({d['api_same']} price unchanged, {d['api_oos']} out of stock) | {len(rows) - len(done)} go on to the page check")
         return [r for r in rows if r["asin"] not in done]
