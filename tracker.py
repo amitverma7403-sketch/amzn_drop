@@ -48,8 +48,9 @@ PASS_SLEEP = env_f("PASS_SLEEP_SECONDS", 60)
 # OFFER_CHECK=off (needs HYBRID_MODE=on): API-only - price, stock and title come from the Creators API and NO product page is opened (no EMI / bank-offer reading).
 OFFER_CHECK = env("OFFER_CHECK", "on").lower() not in ("off", "0", "no", "false")
 PRIORITY_MODE = env("PRIORITY_MODE", "on").lower() in ("on", "1", "yes", "true")   # on: P0 first, each tier on its own interval; off: all products in turn
-FORCE_RECHECK_AT = env("FORCE_RECHECK_AT", "00:00")        # every night: all P0 + P1 products get a full recheck (HH:MM, this server's clock; off = never)
-FORCE_TIERS = tuple(x.strip().upper() for x in env("FORCE_RECHECK_TIERS", "P0,P1").split(",") if x.strip())
+FORCE_RECHECK_AT = env("FORCE_RECHECK_AT", "00:00")        # every night at 12 (Indian time): a forced full recheck (HH:MM; off = never)
+FORCE_TIERS = tuple(x.strip().upper() for x in env("FORCE_RECHECK_TIERS", "ALL").split(",") if x.strip())   # ALL = every product; or e.g. P0,P1
+CYCLE_GAP = env_f("CYCLE_GAP_SECONDS", 300)               # rest this long after a complete cycle (every due product checked) to spread the API limit; 0 = no rest
 PASS_GAP = env_f("PASS_GAP_SECONDS", 0.2)      # pause between one finished pass and the next
 HYBRID = env("HYBRID_MODE", "off").lower() in ("on", "1", "yes", "true")   # on: Creators API (10 products per call) checks price + stock first; the page is opened only when something changed
 EMI_INTERVAL = env_f("EMI_INTERVAL_MINUTES", 180) * 60              # EMI + offers popups are re-read at most this often when the price is unchanged
@@ -470,7 +471,7 @@ def report_data(store: "Store") -> Dict[str, Any]:
     ft = STATE.get("first_try", 0)
     return {"now": now, "uptime": int(now - STATE["started"]), "paused": bool(STATE["paused"]), "total": total, "never": never, "checked_1h": h1, "checked_24h": h24, "out_of_stock": oos,
             "tiers": {k: v for k, v in ps.items()}, "waiting": sum(v["waiting"] for v in ps.values()),
-            "cycle": store.walk_info(total, now - STATE["started"]), "alerts_total": store.alert_count(), "alerts_1h": store.alerts_since(now - 3600), "alerts_24h": store.alerts_since(now - 86400),
+            "cycle": dict(store.walk_info(total, now - STATE["started"]), gap_until=int(STATE.get("gap_until") or 0)), "alerts_total": store.alert_count(), "alerts_1h": store.alerts_since(now - 3600), "alerts_24h": store.alerts_since(now - 86400),
             "api": {"hybrid": HYBRID, "offers": OFFER_CHECK, "quota": ci.get("quota"), "accounts": ci.get("accounts", []), "counters": ci.get("counters", {}),
                     "last_error": ci.get("last_error", ""), "paced": ci.get("paced", 0)},
             "amazon": {"blocked": STATE.get("blocked", 0), "errors": STATE.get("errors", 0), "checks": STATE.get("checks", 0), "ok": STATE.get("ok", 0),
@@ -484,6 +485,7 @@ class Store:
     def __init__(self, path: str):
         self.lock = threading.RLock()
         self.checklog: Deque[float] = collections.deque(maxlen=300000)
+        self.force_epoch = 0.0
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         with self.lock:
@@ -633,9 +635,10 @@ class Store:
         """Make every product of these tiers due right now AND force its page check (EMI / offers), whatever the API says."""
         with self.lock:
             rows = self.db.execute("SELECT * FROM products").fetchall()
-            ids = [r["asin"] for r in rows if eff_priority(r) in tiers]
+            ids = [r["asin"] for r in rows if "ALL" in tiers or eff_priority(r) in tiers]
             self.db.executemany("UPDATE products SET last_checked=0, next_check=0, emi_checked=0 WHERE asin=?", [(a,) for a in ids])
             self.db.commit()
+        self.force_epoch = time.time()                 # wakes the rest period after a cycle
         return len(ids)
 
     def prio_summary(self) -> Dict[str, Any]:
@@ -1657,6 +1660,20 @@ class Engine:
         errs = set_rules(text)
         log(f"[priority] {len(PRIO_RULES)} model rule(s) loaded" + (f" | problems: {'; '.join(errs)}" if errs else ""))
 
+    async def _cycle_rest(self) -> None:
+        """A complete cycle is done (nothing is due any more): rest CYCLE_GAP seconds so the API limit is spread over the day.
+        The rest ends early for a forced recheck (nightly 12 o'clock, or the dashboard / Telegram 'recheck now') and when you pause."""
+        until = time.time() + CYCLE_GAP
+        epoch = self.store.force_epoch
+        STATE["gap_until"] = until
+        log(f"[cycle] complete - every due product is checked. Resting {CYCLE_GAP / 60:g} min to spread the API limit (a forced recheck or Pause ends the rest)")
+        while time.time() < until and not STATE["paused"] and self.store.force_epoch == epoch:
+            await asyncio.sleep(2)
+            self._nightly_force()
+        STATE["gap_until"] = 0
+        if self.store.force_epoch != epoch:
+            log("[cycle] rest ended early: forced recheck")
+
     def _nightly_force(self) -> None:
         """Once a day at FORCE_RECHECK_AT: P0 + P1 products are re-checked in full. The first start only notes today's date."""
         if FORCE_RECHECK_AT.lower() in ("off", "no", "0", ""):
@@ -1676,7 +1693,7 @@ class Engine:
         if (now.hour, now.minute) >= (hh, mm):
             n = self.store.force_recheck(FORCE_TIERS)
             self.store.kv_set("force_last", today)
-            log(f"[force] {FORCE_RECHECK_AT} recheck: {n} products of {'+'.join(FORCE_TIERS)} are being checked in full now")
+            log(f"[force] {FORCE_RECHECK_AT} recheck: {n} products ({'every product' if 'ALL' in FORCE_TIERS else '+'.join(FORCE_TIERS)}) are being checked in full now")
 
     def _api_accounts(self) -> int:
         try:
@@ -2102,6 +2119,7 @@ class Engine:
         else:
           log(f"[resume] {ci['done']} of {ci['total']} products are up to date for their priority, {max(0, ci['total'] - ci['done'])} waiting - continuing with the most important first")
         backoff = 30.0
+        self._worked = False
         await self.warmup(self.store.due())
         while True:
             if STATE["paused"]:
@@ -2119,6 +2137,12 @@ class Engine:
             else:
                 rows = self.store.due()[:(window if SIMPLE else BATCH_SIZE)]
             n_due = len(rows)
+            if n_due:
+                self._worked = True
+            elif self._worked and CYCLE_GAP > 0:
+                self._worked = False
+                await self._cycle_rest()
+                continue
             if HYBRID and rows and time.time() >= self._api_off_until and self._api_accounts() > 0:
                 # an API call carries 10 products: send full calls only (the lowest-priority rest waits for the next pass); fewer than 10
                 # due products wait up to API_FILL_WAIT seconds for company so no quota is spent on a call with 1-2 products

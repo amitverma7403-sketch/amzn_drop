@@ -158,3 +158,8 @@ Each search call uses the same daily limit as price checks, so it stops when `DI
 
 - **Watchlist -> click a category chip -> Filter category:** your own rule (keep words, remove words, lowest / highest price). Preview shows what would go; "Filter - remove the rest" deletes it and saves the rule so future crawls follow it too. Products you added yourself are kept unless you tick the box.
 - **Terminal & activity -> Terminal:** the live tracker log in the browser (filter, pause, copy). **Admin activity:** who did what (dashboard and Telegram admin bot), with time. Passwords, tokens and proxy credentials are never written to it.
+
+## Rest after a cycle, and the midnight recheck
+
+- When every due product has been checked (a complete cycle) the tracker rests `CYCLE_GAP_SECONDS` (5 min) before the next round, so the daily API limit is used evenly. The rest ends early for a forced recheck or Pause. The Telegram report shows "resting until HH:MM".
+- Every night at `FORCE_RECHECK_AT` (00:00 Indian time) every product (`FORCE_RECHECK_TIERS=ALL`) is rechecked in full, whatever its priority.

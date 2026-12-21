@@ -200,6 +200,8 @@ class Bot:
         cyc.append(f"cycles done in the last {dur(cy.get('window_s', 3600)) if cy.get('window_s', 3600) < 3600 else 'hour'}: <b>{cy.get('cycles_1h', 0)}</b>")
         if cy.get("oldest_age_s") is not None:
             cyc.append(f"oldest product was checked {dur(cy['oldest_age_s'])} ago")
+        if cy.get("gap_until") and cy["gap_until"] > time.time():
+            cyc.append("😴 resting until " + datetime.datetime.fromtimestamp(cy["gap_until"], IST).strftime("%H:%M") + " (gap after a complete cycle)")
         lines += ["", "<b>🔁 Cycle</b>", " · ".join(cyc[:2]), " · ".join(cyc[2:])]
         lines += ["", "<b>📦 Products</b>",
                   f"ALL <b>{n(t)}</b> · checked last hour {n(d['checked_1h'])} · last 24 h {n(d['checked_24h'])} · waiting now <b>{n(d['waiting'])}</b> · never checked {n(d['never'])} · out of stock {n(d['out_of_stock'])}",

@@ -240,10 +240,10 @@ function renderPrio(){const p=S.prio;if(document.activeElement&&document.activeE
   <div class="row" style="margin-top:10px"><button class="btn pri" onclick="savePrio()">Save rules</button><button class="btn" onclick="$('prText').value=S.prio.default;toast('Defaults loaded - press Save')">Load defaults</button></div></div>
  <div class="card pad"><h2>What each rule matches now</h2><div class="tw"><table><thead><tr><th>Tier</th><th>Pattern</th><th>Products</th></tr></thead><tbody>${(p.rules||[]).map(r=>`<tr><td><span class="tag">${r.tier}</span></td><td class="mono xs">${esc(r.pattern)}</td><td class="b">${r.count}${r.sample?`<div class="xs mut" style="font-weight:400;max-width:260px">${esc(r.sample)}</div>`:''}</td></tr>`).join('')||'<tr><td colspan="3"><div class="empty">No rules.</div></td></tr>'}</tbody></table></div>
   <div class="sm" style="margin:12px 0 0;padding:10px;border:1px solid var(--line);border-radius:var(--r-sm)"><b>API quota</b> · at these intervals the tracker needs about <b>${p.budget.need.toLocaleString('en-IN')}</b> API calls a day; ${p.budget.accounts} account(s) allow about <b>${p.budget.have.toLocaleString('en-IN')}</b>. ${p.budget.need>p.budget.have?'<span style="color:var(--bad)">Too many: the tracker will slow down to fit, lowest priority last. Make the P0/P1 intervals longer or add accounts.</span>':'<span style="color:var(--ok)">Fits.</span>'}</div>
-  <div class="sm mut" style="margin:12px 0 8px">Every night at <b>${esc(p.force_at)}</b> all ${esc((p.force_tiers||[]).join(' + '))} products are re-checked in full (price, stock, EMI, offers), whatever the API says. Last night's run: <b>${esc(p.force_last||'not yet')}</b>.</div>
-  <button class="btn" id="fcBtn" onclick="forceNow()">${ic('refresh')}Recheck ${esc((p.force_tiers||[]).join(' + '))} now</button></div></div>`}
+  <div class="sm mut" style="margin:12px 0 8px">Every night at <b>${esc(p.force_at)}</b> ${esc(p.force_label)} product is re-checked in full (price, stock, EMI, offers), whatever the API says. Last night's run: <b>${esc(p.force_last||'not yet')}</b>.</div>
+  <button class="btn" id="fcBtn" onclick="forceNow()">${ic('refresh')}Recheck ${esc(p.force_label)} product now</button></div></div>`}
 async function savePrio(){const r=await post('/api/priority_rules',{text:$('prText').value});if(r.ok){toast(r.errors&&r.errors.length?'Saved, but a line was skipped':'Rules saved');document.activeElement.blur();loadPrio();loadHealth()}else toast(r.error||'Not saved',1)}
-async function forceNow(){if(!confirm('Re-check every P0 + P1 product in full now?'))return;const r=await post('/api/force_recheck',{});toast(r.n+' products queued for a full recheck');loadPrio()}
+async function forceNow(){if(!confirm('Re-check '+((S.prio||{}).force_label||'every')+' product in full now?'))return;const r=await post('/api/force_recheck',{});toast(r.n+' products queued for a full recheck');loadPrio()}
 
 function setTab(k){S.tab=k;['deals','watch','cats','prio','ctl','api','health','logs'].forEach(x=>$('v-'+x).classList.toggle('hide',x!==k));chrome();
  if(k==='watch')loadWatch();if(k==='cats')loadCats();if(k==='prio'){renderPrio();loadPrio()}if(k==='ctl'){renderCtl();loadCtl()}if(k==='api'){renderApi();loadApi()}if(k==='health')renderHealth();if(k==='logs')renderLogs();if(k==='deals')renderDeals()}
@@ -455,7 +455,7 @@ def audit_text(path: str, d: Dict[str, Any]) -> Optional[tuple]:
         "/api/creators_pause": ("API account pause/resume", lambda: "account " + g("n") + (" paused" if d.get("paused") else " resumed")),
         "/api/creators_limits": ("API limits saved", lambda: "limits updated"),
         "/api/priority_rules": ("Priority rules saved", lambda: "rules updated"),
-        "/api/force_recheck": ("Forced recheck", lambda: "P0/P1 queued"),
+        "/api/force_recheck": ("Forced recheck", lambda: "queued for a full recheck"),
         "/api/bulk": ("Bulk action", lambda: f"{g('action')} {g('value')} on {len(d.get('asins') or [])} products"),
         "/api/admin_bot": ("Admin bot settings", lambda: "token/id/interval saved"),
         "/api/products": ("Products added", lambda: g("items")[:80] + (f" -> {g('priority')}" if d.get("priority") else "")),
@@ -590,7 +590,7 @@ def make_handler(store: Store):
                 budget = {"need": int(need), "have": int(n_acc * float(_T.env("CREATORS_DAILY_CAP", "8640")) * 0.95), "accounts": n_acc}
                 return self._json({"budget": budget, "text": text, "default": _T.DEFAULT_RULES, "errors": errors, "rules": out, "tiers": store.prio_summary(),
                                    "every": {k: v for k, v in _T.PRIO_SECONDS.items()}, "force_at": _T.FORCE_RECHECK_AT,
-                                   "force_tiers": list(_T.FORCE_TIERS), "force_last": store.kv_get("force_last") or ""})
+                                   "force_tiers": list(_T.FORCE_TIERS), "force_label": "every" if "ALL" in _T.FORCE_TIERS else " + ".join(_T.FORCE_TIERS), "force_last": store.kv_get("force_last") or ""})
             if path == "/api/control":
                 eng = _T.ENGINE
                 return self._json({"proxy": eng.proxy_info() if eng else {}, "proxy_check": STATE.get("proxy_check"),
